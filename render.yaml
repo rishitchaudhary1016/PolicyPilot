@@ -5,6 +5,7 @@ services:
     name: policypilot
     runtime: docker
     plan: free
+    region: singapore      # closest Render region to India; create the Neon database in Singapore too
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL

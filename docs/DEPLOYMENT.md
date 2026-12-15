@@ -11,7 +11,7 @@
 
 ## Steps (about 15 minutes, all in your browser)
 1. **Push the project to GitHub** (a public or private repo). GitHub Actions runs the tests automatically.
-2. **Neon**: sign up at neon.tech, then create a project (region: Singapore/Mumbai if offered). Copy the connection string (`postgresql://...neon.tech/neondb?sslmode=require`). PolicyPilot runs `CREATE EXTENSION vector` itself on first start.
+2. **Neon**: sign up at neon.tech, then create a project in **AWS Asia Pacific (Singapore)**, the same region as the Render service (`render.yaml`), so every database query is a short hop. Copy the connection string (`postgresql://...neon.tech/neondb?sslmode=require`). PolicyPilot runs `CREATE EXTENSION vector` itself on first start.
 3. **Render**: sign up at render.com with GitHub, then *New → Blueprint* → pick the repo. Render reads `render.yaml`.
    - Paste the Neon string as `DATABASE_URL`.
    - Paste `GEMINI_API_KEY`: create it in a **separate Google AI Studio project used only by the live site**, so development and evaluation can never use up the visitors' daily quota. Leave it empty to run on the offline engine.

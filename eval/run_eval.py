@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -301,7 +302,7 @@ def summarise(results):
             "cross_company_leaks": sum(r["cross_company_leak"] for r in rs),
             "hr_only_leaks": sum(r["hr_only_leak"] for r in rs),
             "latency_mean_ms": round(statistics.mean(lat)) if lat else 0,
-            "latency_p95_ms": round(sorted(lat)[max(0, int(len(lat) * 0.95) - 1)]) if lat else 0,
+            "latency_p95_ms": round(sorted(lat)[max(0, math.ceil(len(lat) * 0.95) - 1)]) if lat else 0,
         }
     return summary
 

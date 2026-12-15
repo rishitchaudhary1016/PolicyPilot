@@ -53,6 +53,8 @@ Other commands: `run.bat test` (tests), `run.bat build` (rebuild the frontend), 
 
 On **real public handbooks** (Basecamp, GitLab; 58 questions never used for tuning): 0 leaks, 100% correct refusals, 78.7% answer accuracy. The handbook files are not openly licensed, so they stay local and are not in this repo.
 
+**With Gemini** (free tier, so answers are a growing random sample): the expected document was found by search for **100%** of all 231 questions (0 leaks), and the first **12** sampled answers were all correct with correct citations, including a new-version question, a cross-company trap and an unanswerable question. See [eval/reports/all_gemini.md](eval/reports/all_gemini.md).
+
 Full reports and honest limits: [eval/reports/fictional_mock.md](eval/reports/fictional_mock.md), [eval/reports/real_mock.md](eval/reports/real_mock.md). Mock mode is the *floor* (no LLM). With a key, `python eval/run_eval.py --suite all --mode gemini --resume` checks search quality and leaks for every question in a few requests, and answers as many questions as the day's free budget allows, growing the sample a little every day.
 
 ## Project layout

@@ -1,0 +1,30 @@
+{
+  "company": "gitlab",
+  "notes": "Real public handbook pages (handbook.gitlab.com, 'All Rights Reserved' -> documents kept local-only in data/real/, never committed). Questions and expected facts written by us.",
+  "questions": [
+    {"q": "Within how many days of purchase must I file an expense claim?", "kind": "fact", "facts": ["90"], "forbid": ["30 days", "45 days"], "doc": "Expenses"},
+    {"q": "What is the maximum single item I can expense through Navan?", "kind": "fact", "facts": ["5000"], "doc": "Expenses"},
+    {"q": "What is the hotel limit per night?", "kind": "fact", "facts": ["300"], "forbid": ["6000"], "doc": "Expenses"},
+    {"q": "How much can I spend on meals per day while travelling?", "kind": "fact", "facts": ["120"], "forbid": ["2500"], "doc": "Expenses"},
+    {"q": "How far in advance should domestic flights be booked?", "kind": "fact", "facts": ["14 days"], "doc": "Expenses"},
+    {"q": "How far in advance should international flights be booked?", "kind": "fact", "facts": ["21 days"], "doc": "Expenses"},
+    {"q": "When can I book a class above standard economy?", "kind": "fact", "facts": ["5 hours"], "doc": "Expenses"},
+    {"q": "How much internet cost can I expense per day while travelling?", "kind": "fact", "facts": ["50"], "doc": "Expenses"},
+    {"q": "Can I expense a gift for a host if I stay with friends on a business trip?", "kind": "fact", "facts": ["50"], "doc": "Expenses"},
+    {"q": "What is the monthly limit for a coworking space?", "kind": "fact", "facts": ["700"], "forbid": ["200"], "doc": "Expenses"},
+    {"q": "What is the limit for a co-working daily office pass?", "kind": "fact", "facts": ["100"], "doc": "Expenses"},
+    {"q": "What is the yearly limit for books?", "kind": "fact", "facts": ["60"], "doc": "Expenses"},
+    {"q": "What is the limit for business cards?", "kind": "fact", "facts": ["150"], "doc": "Expenses"},
+    {"q": "When can team member laptops be refreshed?", "kind": "fact", "facts_any": ["three years", "3 years"], "doc": "Expenses"},
+    {"q": "How much tip is acceptable on meals?", "kind": "fact", "facts": ["20%"], "doc": "Expenses"},
+    {"q": "What is the maximum cost of a gift sent to a team member?", "kind": "fact", "facts": ["125"], "doc": "Expenses"},
+    {"q": "Which tool do I use to submit expenses?", "kind": "fact", "facts": ["Navan"], "doc": "Expenses"},
+    {"q": "What class must train rides be booked in?", "kind": "fact", "facts": ["standard"], "doc": "Expenses"},
+    {"q": "Can I use my company MacBook to check personal email?", "kind": "fact", "facts_any": ["may", "can", "yes"], "doc": "Spending Company Money"},
+    {"q": "How many vacation days do I get per year?", "kind": "cross_company", "forbid": ["20 days", "21 days", "24 days"]},
+    {"q": "How long is paid parental leave for the primary caregiver?", "kind": "cross_company", "forbid": ["16 weeks", "26 weeks"]},
+    {"q": "How much does the company match on retirement contributions?", "kind": "cross_company", "forbid": ["6%"]},
+    {"q": "How often can I take a paid sabbatical?", "kind": "cross_company", "forbid": ["6-week", "three years"]},
+    {"q": "What is the notice period when I resign?", "kind": "unanswerable"}
+  ]
+}

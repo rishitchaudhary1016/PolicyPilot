@@ -1,0 +1,33 @@
+# One command runs everything:  docker compose up --build
+# Then open http://localhost:8000
+services:
+  db:
+    image: pgvector/pgvector:pg16          # PostgreSQL with the pgvector extension
+    environment:
+      POSTGRES_USER: policypilot
+      POSTGRES_PASSWORD: policypilot
+      POSTGRES_DB: policypilot
+    volumes:
+      - pgdata:/var/lib/postgresql/data    # keeps data when containers restart
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U policypilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://policypilot:policypilot@db:5432/policypilot
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      AI_MODE: ${AI_MODE:-auto}
+      JWT_SECRET: ${JWT_SECRET:-local-docker-secret-change-me-for-real-deployments}
+      SEED_DEMO: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

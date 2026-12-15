@@ -1,0 +1,19 @@
+# Render "Blueprint": tells Render how to deploy PolicyPilot from this repo.
+# Database: a free Neon PostgreSQL (pgvector included) - paste its URL as DATABASE_URL.
+services:
+  - type: web
+    name: policypilot
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false          # you paste the Neon connection string in the Render dashboard
+      - key: GEMINI_API_KEY
+        sync: false          # optional; empty = demo/mock AI
+      - key: JWT_SECRET
+        generateValue: true  # Render creates a long random secret
+      - key: SEED_DEMO
+        value: "true"
+      - key: SHOW_DEMO_ACCOUNTS
+        value: "true"

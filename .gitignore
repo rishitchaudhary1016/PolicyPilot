@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+pytest-cache-files-*/
+
+# Local databases and secrets
+*.db
+.env
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Evaluation scratch output (the final report is committed)
+eval/out/
+
+# Real public handbooks: NOT openly licensed -> local evaluation only, never commit
+data/real/
+
+# local logs
+*.log

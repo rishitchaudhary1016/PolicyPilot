@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8.0
+httpx>=0.27                  # used by FastAPI's TestClient
+fpdf2>=2.7                   # creates small PDF files for tests and sample data
+markdown>=3.6                # turns the explanation markdown into HTML/PDF

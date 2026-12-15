@@ -7,6 +7,7 @@ product is one URL.
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -50,11 +51,18 @@ app.add_middleware(
 )
 
 
+# Other sites may not show PolicyPilot inside a frame (clickjacking defence). The one exception:
+# on Hugging Face Spaces (which sets SPACE_ID) the Space page shows the app in a frame.
+FRAME_ANCESTORS = "'self' https://huggingface.co" if os.getenv("SPACE_ID") else "'none'"
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Content-Security-Policy", f"frame-ancestors {FRAME_ANCESTORS}")
+    if FRAME_ANCESTORS == "'none'":
+        response.headers.setdefault("X-Frame-Options", "DENY")   # for very old browsers
     response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
 

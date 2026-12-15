@@ -289,3 +289,9 @@ def test_offline_singleton_is_independent_of_main_provider():
     set_ai(FakeGemini())
     assert ai_mod.offline_ai().embed_model == "mock-hash-v1"
     set_ai(MockProvider())
+
+
+def test_pages_cannot_be_framed_by_other_sites(client):
+    r = client.get("/api/health")
+    assert r.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert r.headers["x-frame-options"] == "DENY"

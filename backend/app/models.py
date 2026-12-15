@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import settings
@@ -28,6 +28,12 @@ class Company(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Live demo: template companies are copied into private, temporary "sandboxes".
+    template_key: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    is_template: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    is_sandbox: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    sample_questions: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class User(Base):
@@ -91,6 +97,7 @@ class DocumentVersion(Base):
     page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_current: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     change_summary: Mapped[str | None] = mapped_column(Text, nullable=True)  # "what changed" vs previous
+    content_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)  # fingerprint of full_text
     uploaded_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -152,6 +159,8 @@ class Question(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # who produced the answer: gemini:<model> | offline | memory | hr_saved | hr
+    engine: Mapped[str | None] = mapped_column(String(60), nullable=True)
 
     asker: Mapped[User] = relationship(foreign_keys=[asker_id])
 
@@ -185,4 +194,29 @@ class Notification(Base):
     body: Mapped[str] = mapped_column(Text, default="")
     link: Mapped[str | None] = mapped_column(String(300), nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AnswerMemory(Base):
+    """Answers Gemini already wrote, reused for the SAME question on the SAME documents.
+
+    `key` is a hash of (scope, who may see what, normalised question, fingerprint of the exact
+    current documents). Change one word in a document and the fingerprint changes, so an old
+    answer can never be served for new documents. Scope is the company itself, or for the live
+    demo the template, so visitors' private copies of one demo company share answers - the
+    first visitor's question costs one Gemini request, everyone after that costs none.
+    """
+
+    __tablename__ = "answer_memory"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    scope: Mapped[str] = mapped_column(String(60), index=True)
+    question_text: Mapped[str] = mapped_column(Text)
+    query_embedding = mapped_column(Embedding(settings.embed_dim))
+    embed_model: Mapped[str] = mapped_column(String(80))
+    found: Mapped[bool] = mapped_column(Boolean)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    sources: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    engine: Mapped[str] = mapped_column(String(60))
+    times_used: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

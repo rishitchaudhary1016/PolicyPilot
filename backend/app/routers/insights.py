@@ -56,7 +56,8 @@ def missing_report(user: User = Depends(require_hr), db: Session = Depends(get_d
     for i, g in enumerate(groups):
         askers = len({q.asker_id for q in g.items})
         texts = [q.text for q in g.items]
-        label = ai.topic_label(texts) if i < 15 else min(texts, key=len)
+        # AI labels only for real groups (2+ questions); a single question is its own label
+        label = ai.topic_label(texts) if i < 15 and len(texts) > 1 else min(texts, key=len)
         pending = sum(1 for q in g.items if q.status == "pending_hr")
         topics.append({
             "topic": label,

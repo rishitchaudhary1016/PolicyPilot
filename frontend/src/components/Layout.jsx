@@ -2,6 +2,7 @@
 import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
 import NotificationBell from './NotificationBell'
+import { DemoBar } from '../demo'
 
 const EMPLOYEE_LINKS = [
   ['/ask', '💬', 'Ask a question'],
@@ -51,6 +52,7 @@ export default function Layout({ children }) {
         </nav>
       </aside>
       <div className="main">
+        <DemoBar />
         <header className="topbar">
           <div />
           <div className="topbar-right">
@@ -69,7 +71,7 @@ export default function Layout({ children }) {
                 navigate('/login')
               }}
             >
-              Log out
+              {user.is_demo ? 'Leave demo' : 'Log out'}
             </button>
           </div>
         </header>

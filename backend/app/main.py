@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .db import SessionLocal, engine, init_db
-from .routers import auth, documents, insights, questions, team
+from .routers import auth, demo, documents, insights, questions, team
 from .services.ai import get_ai
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -33,6 +33,12 @@ async def lifespan(_: FastAPI):
 
         with SessionLocal() as db:
             seed_if_empty(db)
+    from .services.documents import backfill_index
+
+    with SessionLocal() as db:
+        added = backfill_index(db)
+        if added:
+            log.info("Search index: added %d passages for the current AI engine", added)
     log.info("PolicyPilot ready - database: %s, AI mode: %s", engine.dialect.name, get_ai().name)
     yield
 
@@ -53,24 +59,13 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-for r in (auth.router, team.router, documents.router, questions.router, insights.router):
+for r in (auth.router, team.router, documents.router, questions.router, insights.router, demo.router):
     app.include_router(r)
 
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "database": engine.dialect.name, "ai_mode": get_ai().name}
-
-
-@app.get("/api/demo-accounts")
-def demo_accounts():
-    """Shown on the login page so visitors can try the demo without signing up."""
-    if not settings.show_demo_accounts:
-        return []
-    from .seed import DEMO_PASSWORD, demo_accounts_present
-
-    with SessionLocal() as db:
-        return [{**a, "password": DEMO_PASSWORD} for a in demo_accounts_present(db)]
+    return {"status": "ok", "database": engine.dialect.name, "ai_mode": get_ai().name, "ai": demo.ai_status()}
 
 
 @app.exception_handler(Exception)

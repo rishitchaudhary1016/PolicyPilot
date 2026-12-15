@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import Sources from '../components/Sources'
+import { DemoTip, useDemo } from '../demo'
 
 const EXAMPLES = [
   'How many days of earned leave do I get?',
@@ -14,9 +15,13 @@ const EXAMPLES = [
 ]
 
 export default function Ask() {
-  const { user } = useAuth()
+  const { user, isHR } = useAuth()
+  const demo = useDemo()
   const [question, setQuestion] = useState('')
   const [history, setHistory] = useState([])
+  const samples = demo?.session?.samples?.[isHR ? 'hr' : 'employee'] || []
+  const asked = history.map((r) => r.text)
+  const loopAnswered = history.some((r) => samples.find((x) => x.loop && x.q === r.text) && r.status === 'pending_hr')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const endRef = useRef(null)
@@ -49,8 +54,37 @@ export default function Ask() {
       <h1>Ask about {user.company_name}'s policies</h1>
       <p className="muted">Answers come only from your company's documents, with the source. If they don't cover it, HR answers you.</p>
 
+      {samples.length > 0 && (
+        <DemoTip title={isHR ? 'Demo guide - try this as HR' : 'Demo guide - click a sample question'}>
+          <div className="sample-list">
+            {samples.map((x, i) => (
+              <div key={x.q} className={`sample ${asked.includes(x.q) ? 'done' : ''}`}>
+                <button className="chip" onClick={() => ask(x.q)} disabled={busy}>
+                  {asked.includes(x.q) ? '✓ ' : `${i + 1}. `}{x.q}
+                </button>
+                <div className="muted tiny">{x.shows}</div>
+              </div>
+            ))}
+          </div>
+          {!isHR && demo?.hr && (
+            <div className={`demo-next ${loopAnswered ? 'ready' : ''}`}>
+              <b>Next:</b> after the last question goes to HR, become HR and answer it:{' '}
+              <button className="btn small primary" onClick={() => demo.switchTo(demo.hr)}>Switch to {demo.hr.name} (HR) → Inbox</button>
+            </div>
+          )}
+          {isHR && (
+            <div className="demo-next">
+              Also try as HR: <Link to="/contradictions">Contradictions</Link> (two documents that disagree),{' '}
+              <Link to="/updates">Policy updates</Link> (what changed between versions) and{' '}
+              <Link to="/reports">Missing answers</Link> (what employees ask that no document covers).
+            </div>
+          )}
+          <div className="muted tiny">You can also type any question of your own below.</div>
+        </DemoTip>
+      )}
+
       <div className="chat">
-        {history.length === 0 && (
+        {history.length === 0 && samples.length === 0 && (
           <div className="examples">
             {EXAMPLES.map((e) => (
               <button key={e} className="chip" onClick={() => ask(e)} disabled={busy}>{e}</button>
@@ -69,7 +103,7 @@ export default function Ask() {
               <div className="bubble bot">
                 <div className="answer-text">{r.answer}</div>
                 <Sources sources={r.sources} />
-                <div className="muted tiny">{r.status === 'answered_cache' ? 'Answered from a saved HR answer' : 'Answered from documents'} · {r.latency_ms} ms</div>
+                <div className="muted tiny">{r.engine_label || (r.status === 'answered_cache' ? 'Saved HR answer' : 'Answered from documents')} · {r.latency_ms} ms</div>
               </div>
             )}
           </div>

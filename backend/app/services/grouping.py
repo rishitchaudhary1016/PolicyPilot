@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .ai import cosine, get_ai
+from .ai import cosine, get_ai, offline_ai
 from .retrieval import mean_vector
 
 
@@ -28,7 +28,21 @@ class Group:
 
 
 def group_questions(questions: list, threshold: float | None = None) -> list[Group]:
-    threshold = get_ai().thresholds.group_min if threshold is None else threshold
+    """Vectors from different embedding models cannot be compared, so questions are grouped
+    per model (normally all use the main model; a few may use the offline backup)."""
+    ai = get_ai()
+    by_model: dict[str, list] = {}
+    for q in questions:
+        by_model.setdefault(q.embed_model, []).append(q)
+    groups: list[Group] = []
+    for model, qs in by_model.items():
+        t = threshold if threshold is not None else (
+            ai.thresholds.group_min if model == ai.embed_model else offline_ai().thresholds.group_min)
+        groups.extend(_greedy(qs, t))
+    return groups
+
+
+def _greedy(questions: list, threshold: float) -> list[Group]:
     groups: list[Group] = []
     for q in sorted(questions, key=lambda q: q.created_at):
         best, best_s = None, 0.0

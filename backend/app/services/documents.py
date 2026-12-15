@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 
 from sqlalchemy import or_, select
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import Chunk, Contradiction, Document, DocumentVersion, SavedAnswer, User, utcnow
-from .ai import cosine, get_ai
+from .ai import cosine, get_ai, offline_ai
 from .changes import diff_versions
 from .notify import notify_roles
 from .parsing import chunk_segments, parse_file
@@ -83,24 +84,33 @@ def ingest_document(db: Session, user: User, data: bytes, filename: str, title: 
     version = DocumentVersion(
         company_id=user.company_id, document_id=doc.id, version_no=version_no, filename=filename,
         full_text=full_text, page_count=max(pages) if pages else None, is_current=True,
-        uploaded_by_id=user.id,
+        uploaded_by_id=user.id, content_sha=hashlib.sha256(full_text.encode("utf-8")).hexdigest(),
     )
     db.add(version)
     db.flush()
 
-    vectors = ai.embed([_embed_text(doc.title, p.section, p.text) for p in pieces], kind="document")
+    texts = [_embed_text(doc.title, p.section, p.text) for p in pieces]
+    vectors = ai.embed(texts, kind="document")   # raises AIUnavailable if Gemini cannot embed now
     new_chunks = []
     for i, (p, v) in enumerate(zip(pieces, vectors)):
         ch = Chunk(company_id=user.company_id, document_id=doc.id, version_id=version.id, chunk_index=i,
                    text=p.text, page=p.page, section=p.section, embedding=v, embed_model=ai.embed_model)
         db.add(ch)
         new_chunks.append(ch)
+    off = offline_ai()
+    if off.embed_model != ai.embed_model:
+        # Backup index: the same passages embedded by the free offline engine, so search keeps
+        # working on a day when Gemini embeddings are unavailable.
+        for i, (p, v) in enumerate(zip(pieces, off.embed(texts, kind="document"))):
+            db.add(Chunk(company_id=user.company_id, document_id=doc.id, version_id=version.id, chunk_index=i,
+                         text=p.text, page=p.page, section=p.section, embedding=v, embed_model=off.embed_model))
 
     result = IngestResult(document=doc, version=version, chunk_count=len(new_chunks))
     who = ("owner", "hr", "employee") if doc.audience == "everyone" else ("owner", "hr")
 
     if old_version is not None:
-        old_chunks = list(db.execute(select(Chunk).where(Chunk.version_id == old_version.id)).scalars())
+        old_chunks = list(db.execute(select(Chunk).where(
+            Chunk.version_id == old_version.id, Chunk.embed_model == ai.embed_model)).scalars())
         retire_version(db, old_version)
         changes = diff_versions(old_version.full_text, full_text)
         version.change_summary = ai.summarize_changes(doc.title, changes)
@@ -178,3 +188,48 @@ def flag_stale_answers(db: Session, company_id: int, doc: Document, version: Doc
                      f"{len(flagged)} saved answer(s) need a re-check",
                      f"\"{doc.title}\" changed and may affect answers you saved earlier.", link="/saved-answers")
     return flagged
+
+
+def backfill_index(db: Session) -> int:
+    """Make sure every current document version is searchable with the AI that is running now.
+
+    Example: the database was seeded in offline mode and the app now starts with a Gemini key.
+    The passages are re-embedded from their stored text (batched: ~1 request per 100 passages).
+    Also restores the offline backup index if it is missing. Returns passages added."""
+    ai, off = get_ai(), offline_ai()
+    models = [ai] + ([off] if off.embed_model != ai.embed_model else [])
+    versions = db.execute(select(DocumentVersion).where(DocumentVersion.is_current.is_(True))).scalars().all()
+    added = 0
+    for provider in models:
+        todo = []
+        for v in versions:
+            have = db.execute(select(Chunk.id).where(Chunk.version_id == v.id,
+                                                     Chunk.embed_model == provider.embed_model).limit(1)).first()
+            if have:
+                continue
+            src = db.execute(select(Chunk).where(Chunk.version_id == v.id).order_by(Chunk.id)).scalars().all()
+            seen, pieces = set(), []
+            for c in src:  # one copy of each passage (the source rows may hold several indexes)
+                if c.chunk_index not in seen:
+                    seen.add(c.chunk_index)
+                    pieces.append(c)
+            if pieces:
+                todo.append((v, pieces))
+        if not todo:
+            continue
+        titles = {v.id: db.get(Document, v.document_id).title for v, _ in todo}
+        flat = [(v, c) for v, pieces in todo for c in pieces]
+        try:
+            vectors = provider.embed([_embed_text(titles[v.id], c.section, c.text) for v, c in flat], kind="document")
+        except Exception as exc:  # AI unavailable: try again at the next start
+            import logging
+
+            logging.getLogger("policypilot").warning("Could not build the %s index now: %s", provider.embed_model, exc)
+            continue
+        for (v, c), vec in zip(flat, vectors):
+            db.add(Chunk(company_id=c.company_id, document_id=c.document_id, version_id=v.id,
+                         chunk_index=c.chunk_index, text=c.text, page=c.page, section=c.section,
+                         embedding=vec, embed_model=provider.embed_model))
+            added += 1
+    db.commit()
+    return added

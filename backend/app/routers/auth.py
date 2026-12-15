@@ -35,7 +35,8 @@ class JoinIn(BaseModel):
 
 def user_out(u: User) -> dict:
     return {"id": u.id, "name": u.name, "email": u.email, "role": u.role,
-            "company_id": u.company_id, "company_name": u.company.name if u.company else None}
+            "company_id": u.company_id, "company_name": u.company.name if u.company else None,
+            "is_demo": bool(u.company and u.company.is_sandbox)}
 
 
 def token_out(u: User) -> dict:

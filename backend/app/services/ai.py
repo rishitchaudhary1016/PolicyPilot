@@ -18,8 +18,10 @@ import hashlib
 import logging
 import math
 import re
+import threading
 import time
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 
 import numpy as np
@@ -44,6 +46,7 @@ class AnswerResult:
     found: bool
     answer: str
     citations: list[int]    # indexes into the passages list
+    engine: str = "offline"  # "gemini:<model>" or "offline" (shown to the user as a small badge)
 
 
 @dataclass
@@ -106,6 +109,13 @@ class MockProvider:
 
     def __init__(self, dim: int = settings.embed_dim):
         self.dim = dim
+        self.extras_offline = False
+
+    def status(self) -> dict | None:
+        return None  # nothing to budget: the offline engine is free and always available
+
+    def chat_available(self, priority: str = "answer") -> bool:
+        return True
 
     # -- embeddings: "feature hashing" of word stems and word pairs ---------
     def _bucket(self, feature: str) -> tuple[int, float]:
@@ -255,6 +265,81 @@ Questions:
 {questions}"""
 
 
+class AIUnavailable(Exception):
+    """Gemini cannot be used right now (daily limit reached, bad key, network down...)."""
+
+
+def _pacific_day() -> date:
+    # Google's free-tier daily limits reset at midnight US Pacific time. Fixed UTC-8 (no tz
+    # database needed); in summer this resets an hour after Google does, which is the safe side.
+    return (datetime.now(timezone.utc) - timedelta(hours=8)).date()
+
+
+def seconds_until_reset() -> int:
+    now = datetime.now(timezone.utc) - timedelta(hours=8)
+    tomorrow = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    return max(0, int((tomorrow - now).total_seconds()))
+
+
+class DailyBudget:
+    """Counts requests to one model per Google day, so the app stops BEFORE Google says no.
+
+    `limit` = requests we allow ourselves per day. `reserve` = how many of them only answers
+    to employees may use (extras like conflict checks get the rest)."""
+
+    def __init__(self, limit: int, reserve: int) -> None:
+        self.limit, self.reserve = limit, min(reserve, limit)
+        self._lock = threading.Lock()
+        self.day = _pacific_day()
+        self.used = 0
+        self.exhausted = False      # Google said "daily limit reached"
+        self.disabled = False       # model does not exist / not allowed for this key
+
+    def _roll(self) -> None:
+        today = _pacific_day()
+        if today != self.day:
+            self.day, self.used, self.exhausted = today, 0, False
+
+    def can_spend(self, priority: str) -> bool:
+        with self._lock:
+            self._roll()
+            if self.exhausted or self.disabled:
+                return False
+            cap = self.limit if priority == "answer" else self.limit - self.reserve
+            return self.used < cap
+
+    def spend(self) -> None:
+        with self._lock:
+            self._roll()
+            self.used += 1
+
+    def mark_exhausted(self) -> None:
+        with self._lock:
+            self.exhausted = True
+
+    def remaining(self) -> int:
+        with self._lock:
+            self._roll()
+            return 0 if (self.exhausted or self.disabled) else max(0, self.limit - self.used)
+
+
+def _classify(msg: str) -> str:
+    if any(s in msg for s in ("API key not valid", "API_KEY_INVALID", "PERMISSION_DENIED")):
+        return "bad_key"
+    if "NOT_FOUND" in msg or "no longer available" in msg:
+        return "no_model"
+    if "INVALID_ARGUMENT" in msg:
+        return "bad_request"
+    if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+        return "daily" if re.search(r"PerDay|per day|daily", msg, re.I) else "minute"
+    return "transient"   # 5xx, timeouts, network blips
+
+
+def _retry_after(msg: str) -> float | None:
+    m = re.search(r"retry(?:Delay)?['\"]?\s*[:in]*\s*['\"]?(\d+(?:\.\d+)?)s", msg, re.I)
+    return float(m.group(1)) if m else None
+
+
 class GeminiProvider:
     name = "gemini"
     # retrieve_min is only a low safety gate: Gemini itself decides "found / not found".
@@ -265,71 +350,127 @@ class GeminiProvider:
         from google import genai  # imported lazily so mock mode needs no network libs
 
         self.client = genai.Client(api_key=settings.gemini_api_key)
-        self.model = settings.gemini_model
+        self.models = [settings.gemini_model] + [m for m in settings.gemini_fallback_models
+                                                 if m != settings.gemini_model]
+        self.model = self.models[0]
+        self.budgets = {m: DailyBudget(settings.gemini_daily_budget, settings.gemini_answer_reserve)
+                        for m in self.models}
         self.embed_model = f"{settings.gemini_embed_model}-{settings.embed_dim}"
         self._raw_embed_model = settings.gemini_embed_model
         self.dim = settings.embed_dim
+        self._embed_blocked_day: date | None = None
         self._fallback = MockProvider()
-        self.fallback_count = 0   # how often a Gemini call failed and the mock answered instead
-        self.calls = 0
+        self.extras_offline = False   # seeding/evaluation: do conflict checks etc. offline, spend nothing
+        self.fallback_count = 0       # times a Gemini call failed and the offline engine answered
+        self.calls = 0                # chat requests actually sent
+        self.embed_calls = 0
+        self._topic_cache: dict[tuple, str] = {}
 
-    def _retry(self, fn, attempts: int = 6):
-        """Retry transient errors. Free-tier rate limits (HTTP 429) say how long to wait."""
-        delay = 4.0
-        for i in range(attempts):
-            try:
+    # ------------------------------------------------------------- status
+    def status(self) -> dict:
+        return {
+            "models": [{"model": m, "remaining_today": self.budgets[m].remaining(),
+                        "limit_reached": self.budgets[m].exhausted} for m in self.models],
+            "embeddings_available": self._embed_blocked_day != _pacific_day(),
+            "resets_in_seconds": seconds_until_reset(),
+        }
+
+    def chat_available(self, priority: str = "answer") -> bool:
+        return any(self.budgets[m].can_spend(priority) for m in self.models)
+
+    # ------------------------------------------------------------- calls
+    def _chat(self, call, priority: str):
+        """Run `call(model)` on the first model that still has budget. Never sleeps on a daily
+        limit; per-minute limits are waited out only briefly (or patiently in scripts)."""
+        last = "no model has budget left today"
+        for model in self.models:
+            budget = self.budgets[model]
+            attempts = 0
+            while budget.can_spend(priority):
+                attempts += 1
+                budget.spend()
                 self.calls += 1
-                return fn()
-            except Exception as exc:
-                msg = str(exc)
-                if i == attempts - 1 or any(s in msg for s in ("API key not valid", "PERMISSION_DENIED", "NOT_FOUND", "INVALID_ARGUMENT")):
-                    raise
-                wait = delay
-                m = re.search(r"retry(?:Delay)?['\"]?\s*[:in]*\s*['\"]?(\d+(?:\.\d+)?)s", msg, re.I)
-                if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
-                    wait = float(m.group(1)) + 1 if m else max(delay, 20.0)
-                quota = ", ".join(sorted(set(re.findall(r"quotaId['\"]?:\s*['\"]([\w-]+)", msg))))
-                log.warning("Gemini call failed (%s%s); retrying in %.0fs", msg[:120],
-                            f" | quota: {quota}" if quota else "", wait)
-                time.sleep(min(wait, 90))
-                delay = min(delay * 2, 60)
+                try:
+                    return call(model), model
+                except Exception as exc:
+                    msg = str(exc)
+                    kind = _classify(msg)
+                    last = f"{model}: {kind}"
+                    if kind == "daily":
+                        log.warning("Gemini daily limit reached for %s; using the next option", model)
+                        budget.mark_exhausted()
+                        break
+                    if kind in ("no_model", "bad_key"):
+                        log.error("Gemini %s unusable (%s): %s", model, kind, msg[:160])
+                        budget.disabled = True
+                        break
+                    if kind == "bad_request" or attempts >= (4 if settings.gemini_patient else 2):
+                        log.warning("Gemini call failed on %s (%s): %s", model, kind, msg[:160])
+                        break
+                    wait = _retry_after(msg) or (2.0 * attempts)
+                    max_wait = 65 if settings.gemini_patient else 3
+                    if wait > max_wait:
+                        break
+                    log.info("Gemini %s busy (%s); retrying in %.0fs", model, kind, wait)
+                    time.sleep(wait)
+        raise AIUnavailable(last)
 
     def embed(self, texts: list[str], kind: str = "document") -> list[np.ndarray]:
         from google.genai import types
 
+        if self._embed_blocked_day == _pacific_day():
+            raise AIUnavailable("embedding daily limit reached")
         task = "RETRIEVAL_DOCUMENT" if kind == "document" else "RETRIEVAL_QUERY"
         out: list[np.ndarray] = []
         for start in range(0, len(texts), 100):
             batch = texts[start:start + 100]
-            res = self._retry(lambda: self.client.models.embed_content(
-                model=self._raw_embed_model,
-                contents=batch,
-                config=types.EmbedContentConfig(task_type=task, output_dimensionality=self.dim),
-            ))
+            for attempt in range(1, 5):
+                try:
+                    self.embed_calls += 1
+                    res = self.client.models.embed_content(
+                        model=self._raw_embed_model, contents=batch,
+                        config=types.EmbedContentConfig(task_type=task, output_dimensionality=self.dim))
+                    break
+                except Exception as exc:
+                    msg = str(exc)
+                    k = _classify(msg)
+                    if k == "daily":
+                        self._embed_blocked_day = _pacific_day()
+                    wait = _retry_after(msg) or 2.0 * attempt
+                    if k in ("daily", "no_model", "bad_key", "bad_request") or attempt == 4 or \
+                            wait > (65 if settings.gemini_patient else 5):
+                        raise AIUnavailable(f"embedding failed ({k})") from exc
+                    time.sleep(wait)
             # Vectors shorter than the model's full size must be re-normalised.
             out.extend(_normalise(np.asarray(e.values, dtype=np.float32)) for e in res.embeddings)
         return out
 
-    def _json(self, prompt: str, schema):
+    def _json(self, prompt: str, schema, priority: str = "answer"):
         from google.genai import types
 
-        res = self._retry(lambda: self.client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                temperature=0, response_mime_type="application/json", response_schema=schema),
-        ))
-        if res.parsed is not None:
-            return res.parsed
-        return schema.model_validate_json(res.text)
+        def call(model):
+            res = self.client.models.generate_content(
+                model=model, contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0, response_mime_type="application/json", response_schema=schema))
+            return res.parsed if res.parsed is not None else schema.model_validate_json(res.text)
 
-    def _text(self, prompt: str) -> str:
+        return self._chat(call, priority)
+
+    def _text(self, prompt: str, priority: str = "extra") -> str:
         from google.genai import types
 
-        res = self._retry(lambda: self.client.models.generate_content(
-            model=self.model, contents=prompt, config=types.GenerateContentConfig(temperature=0.2)))
-        return (res.text or "").strip()
+        def call(model):
+            res = self.client.models.generate_content(
+                model=model, contents=prompt, config=types.GenerateContentConfig(temperature=0.2))
+            return (res.text or "").strip()
 
+        return self._chat(call, priority)[0]
+
+    def _extras_ok(self) -> bool:
+        return not self.extras_offline and self.chat_available("extra")
+
+    # ------------------------------------------------------------- features
     def answer(self, question: str, passages: list[dict]) -> AnswerResult:
         from pydantic import BaseModel
 
@@ -340,16 +481,18 @@ class GeminiProvider:
 
         block = "\n\n".join(f"[{i + 1}] ({passage_label(p)})\n{p['text']}" for i, p in enumerate(passages))
         try:
-            out = self._json(ANSWER_PROMPT.format(passages=block, question=question), Out)
+            out, model = self._json(ANSWER_PROMPT.format(passages=block, question=question), Out)
         except Exception as exc:
-            log.error("Gemini answer failed, using extractive fallback: %s", exc)
+            log.warning("Gemini answer unavailable (%s); using the offline engine", exc)
             self.fallback_count += 1
-            return self._fallback.answer(question, passages)
+            res = self._fallback.answer(question, passages)
+            res.engine = "offline"
+            return res
         cites = sorted({c - 1 for c in out.citations if 1 <= c <= len(passages)})
         # No valid citation = no answer. We never show an answer we cannot point to.
         if not out.found or not out.answer.strip() or not cites:
-            return AnswerResult(False, "", [])
-        return AnswerResult(True, out.answer.strip(), cites)
+            return AnswerResult(False, "", [], engine=f"gemini:{model}")
+        return AnswerResult(True, out.answer.strip(), cites, engine=f"gemini:{model}")
 
     def check_conflict(self, text_a: str, text_b: str, title_a: str, title_b: str) -> ConflictResult:
         from pydantic import BaseModel
@@ -360,39 +503,58 @@ class GeminiProvider:
             excerpt_a: str
             excerpt_b: str
 
-        try:
-            o = self._json(CONFLICT_PROMPT.format(title_a=title_a, title_b=title_b,
-                                                  text_a=text_a, text_b=text_b), Out)
-            return ConflictResult(o.conflict, o.explanation, o.excerpt_a or text_a[:300], o.excerpt_b or text_b[:300])
-        except Exception as exc:
-            log.error("Gemini conflict check failed, using heuristic: %s", exc)
-            self.fallback_count += 1
-            return self._fallback.check_conflict(text_a, text_b, title_a, title_b)
+        if self._extras_ok():
+            try:
+                o, _ = self._json(CONFLICT_PROMPT.format(title_a=title_a, title_b=title_b,
+                                                         text_a=text_a, text_b=text_b), Out, priority="extra")
+                return ConflictResult(o.conflict, o.explanation, o.excerpt_a or text_a[:300],
+                                      o.excerpt_b or text_b[:300])
+            except Exception as exc:
+                log.warning("Gemini conflict check unavailable (%s); using the offline check", exc)
+                self.fallback_count += 1
+        return self._fallback.check_conflict(text_a, text_b, title_a, title_b)
 
     def summarize_changes(self, title: str, changes: list[dict]) -> str:
         if not changes:
             return "- Only formatting changed; the rules are the same."
-        diff = "\n".join(
-            f"CHANGED: '{c['old']}' -> '{c['new']}'" if c["type"] == "changed"
-            else f"ADDED: '{c['new']}'" if c["type"] == "added" else f"REMOVED: '{c['old']}'"
-            for c in rank_changes(changes)[:40]
-        )
-        try:
-            return self._text(CHANGES_PROMPT.format(title=title, diff=diff))
-        except Exception as exc:
-            log.error("Gemini summary failed, using simple list: %s", exc)
-            self.fallback_count += 1
-            return self._fallback.summarize_changes(title, changes)
+        if self._extras_ok():
+            diff = "\n".join(
+                f"CHANGED: '{c['old']}' -> '{c['new']}'" if c["type"] == "changed"
+                else f"ADDED: '{c['new']}'" if c["type"] == "added" else f"REMOVED: '{c['old']}'"
+                for c in rank_changes(changes)[:40]
+            )
+            try:
+                return self._text(CHANGES_PROMPT.format(title=title, diff=diff))
+            except Exception as exc:
+                log.warning("Gemini summary unavailable (%s); using the offline list", exc)
+                self.fallback_count += 1
+        return self._fallback.summarize_changes(title, changes)
 
     def topic_label(self, questions: list[str]) -> str:
-        try:
-            return self._text(TOPIC_PROMPT.format(questions="\n".join(f"- {q}" for q in questions[:15])))
-        except Exception:
-            self.fallback_count += 1
-            return self._fallback.topic_label(questions)
+        key = tuple(sorted(questions[:15]))
+        if key in self._topic_cache:          # the report page is opened often: label each group once
+            return self._topic_cache[key]
+        label = None
+        if self._extras_ok():
+            try:
+                label = self._text(TOPIC_PROMPT.format(questions="\n".join(f"- {q}" for q in questions[:15])))
+            except Exception:
+                self.fallback_count += 1
+        label = label or self._fallback.topic_label(questions)
+        self._topic_cache[key] = label
+        return label
 
 
 _override = None
+_mock_singleton = None
+
+
+def offline_ai() -> "MockProvider":
+    """The offline engine (always available, costs nothing). Used as the backup index."""
+    global _mock_singleton
+    if _mock_singleton is None:
+        _mock_singleton = MockProvider()
+    return _mock_singleton
 
 
 @lru_cache(maxsize=1)

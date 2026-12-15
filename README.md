@@ -8,7 +8,7 @@
 | Backend | FastAPI (Python) |
 | Database | PostgreSQL + pgvector (SQLite fallback for quick local runs/tests) |
 | AI | Google Gemini (answers + `gemini-embedding-001`), plus a free offline mock mode |
-| Quality | 36 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 173 questions |
+| Quality | 50 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 231 questions |
 | Run | `run.bat` / `run.sh`, or `docker compose up` |
 
 ## Features
@@ -20,19 +20,30 @@
 6. **HR answers become knowledge**: saved answers answer future similar questions instantly ("HR answer, <date>"). They are flagged for re-checking when a related policy changes.
 7. **Missing-answers report**: "2 employees asked about WFH allowance - not covered in your documents".
 8. **What changed**: employees see a short summary of each policy update.
+9. **Live demo for visitors**: "Try the live demo" gives every visitor a private 24-hour copy of a demo company, with guided sample questions and one-click switching between the employee and HR, so the whole loop (ask -> sent to HR -> HR answers -> employee sees it -> asked again, answered instantly) takes two minutes.
+
+## Built for the Gemini free tier
+New Gemini keys get about **20 chat requests per model per day**, so PolicyPilot is designed never to break or hang when that runs out:
+- **Budget guard**: counts requests per model per Google day and stops *before* Google refuses. Answers to employees get priority over extras (conflict checks, summaries, topic labels).
+- **Model fallback, then offline**: main model -> `gemini-3.5-flash-lite` (its own limit) -> the free offline engine. A daily-limit error is never retried and never makes a visitor wait; each answer shows a small badge saying which engine wrote it.
+- **Backup search index**: every passage is also stored with an offline embedding, so search keeps working if Gemini embeddings are unavailable.
+- **Answer memory**: the same question on byte-identical documents reuses Gemini's earlier answer (the key includes a fingerprint of every current document, so a new version can never get an old answer). Demo copies of one company share it: after the first visitor, the sample questions cost **zero** requests.
+- **Zero-cost setup**: seeding and demo copies make no chat requests; copies reuse stored vectors.
+- **Fair-use caps** per person and per demo copy.
 
 ## Quick start (Windows)
 ```powershell
 .\run.bat
 ```
-Opens http://localhost:8000 with 3 fictional demo companies (password `demo1234`; click a name on the login page).
-Add `GEMINI_API_KEY=...` to `.env` for real AI answers; without it the app runs in mock mode.
+Opens http://localhost:8000. Click **Try the live demo** and pick one of the 3 fictional companies.
+Add `GEMINI_API_KEY=...` to `.env` for real AI answers; without it the app runs on the offline engine.
 
 Other commands: `run.bat test` (tests), `run.bat build` (rebuild the frontend), `docker compose up --build` (Postgres + pgvector).
 
 ## Evaluation (mock AI, 173 questions over 3 fictional companies)
 | Metric | Result |
 |---|---|
+| Expected document found by search (top 6) | 100% (144/144) |
 | Cross-company leaks | **0** |
 | HR-only document leaks | **0** |
 | Outdated-version answers | **0 / 14** |
@@ -42,7 +53,7 @@ Other commands: `run.bat test` (tests), `run.bat build` (rebuild the frontend), 
 
 On **real public handbooks** (Basecamp, GitLab; 58 questions never used for tuning): 0 leaks, 100% correct refusals, 78.7% answer accuracy. The handbook files are not openly licensed, so they stay local and are not in this repo.
 
-Full reports and honest limits: [eval/reports/fictional_mock.md](eval/reports/fictional_mock.md), [eval/reports/real_mock.md](eval/reports/real_mock.md). Mock mode is the *floor* (no LLM). Run `python eval/run_eval.py --mode gemini` with a key for real-AI numbers.
+Full reports and honest limits: [eval/reports/fictional_mock.md](eval/reports/fictional_mock.md), [eval/reports/real_mock.md](eval/reports/real_mock.md). Mock mode is the *floor* (no LLM). With a key, `python eval/run_eval.py --suite all --mode gemini --resume` checks search quality and leaks for every question in a few requests, and answers as many questions as the day's free budget allows, growing the sample a little every day.
 
 ## Project layout
 ```
@@ -51,7 +62,7 @@ backend/tests/      pytest suite: isolation, Q&A, roles, inbox/cache, insights, 
 frontend/src/       React pages and components
 data/companies/     fictional company documents with deliberate traps
 eval/               question sets, runner, reports
-docs/               explanation document (PDF + markdown)
+docs/               deployment guide
 ```
 
 ## Deployment

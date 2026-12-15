@@ -10,10 +10,12 @@ services:
       - key: DATABASE_URL
         sync: false          # you paste the Neon connection string in the Render dashboard
       - key: GEMINI_API_KEY
-        sync: false          # optional; empty = demo/mock AI
+        sync: false          # a key from its OWN Google project, used only by the live site
       - key: JWT_SECRET
         generateValue: true  # Render creates a long random secret
       - key: SEED_DEMO
         value: "true"
-      - key: SHOW_DEMO_ACCOUNTS
+      - key: DEMO_ENABLED
         value: "true"
+      - key: GEMINI_DAILY_BUDGET
+        value: "18"

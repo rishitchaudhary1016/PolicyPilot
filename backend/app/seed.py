@@ -1,9 +1,12 @@
-"""Demo data: three fictional companies with users and documents.
+"""Demo data: three fictional companies with users, documents and guided sample questions.
 
     python -m app.seed            (from backend/)  -> seeds if the database is empty
     python -m app.seed --reset    -> wipes all tables first (local use only!)
 
-All demo users share the password below. Never use demo accounts in a real deployment.
+The seeded companies are TEMPLATES for the live demo: they are locked (nobody can log in to
+them) and every visitor gets a private copy instead (services/sandbox.py). Seeding spends no
+Gemini chat requests: conflict checks, change summaries and the sample activity use the
+offline engine; only the document embeddings use Gemini (a few batched requests).
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from .config import ROOT_DIR
 from .db import Base, SessionLocal, engine, init_db
+from .services.ai import get_ai, offline_ai
 from .models import Company, Document, Question, User
 from .security import hash_password
 from .services.documents import ingest_document
@@ -29,6 +33,8 @@ DATA = ROOT_DIR / "data" / "companies"
 COMPANIES = [
     {
         "key": "infosphere", "name": "Infosphere Technologies", "domain": "infosphere.demo",
+        "tagline": "IT services company. Its Leave Policy changed from v1 to v2, it has a PDF and a Word "
+                   "document, and salary bands are in an HR-only file.",
         "people": [("Asha Menon", "owner"), ("Rahul Verma", "hr"), ("Priya Nair", "employee"),
                    ("Arjun Rao", "employee"), ("Sneha Iyer", "employee")],
         "docs": [
@@ -40,8 +46,28 @@ COMPANIES = [
             ("travel_expense_policy.docx", "Travel and Expense Policy", "everyone", None),
             ("leave_policy_v2.md", "Leave Policy", None, "Leave Policy"),
         ],
+        "samples": {
+            "employee": [
+                {"q": "How many days of earned leave do I get per year?",
+                 "shows": "Version control: answered from Leave Policy v2 (21 days). v1 said 18 - old versions are never used."},
+                {"q": "Which VPN do I use when working outside the office?",
+                 "shows": "Answer found inside a PDF, with the page and section cited."},
+                {"q": "What is the hotel limit per night in metro cities?",
+                 "shows": "Answer found inside a Word document."},
+                {"q": "How many days per week can I work from home?",
+                 "shows": "A normal policy question with a citation."},
+                {"q": "What is the salary range for band B2?",
+                 "shows": "Access control: the answer exists, but only in an HR-only document, so an employee "
+                          "never sees it. The question goes to HR instead."},
+                {"q": "Is there a work from home allowance for internet bills?",
+                 "shows": "Not in any document: sent to HR. Then switch to HR, answer it, switch back.", "loop": True},
+            ],
+            "hr": [
+                {"q": "What is the salary range for band B2?",
+                 "shows": "HR can see the HR-only document, so HR gets the answer that employees cannot."},
+            ],
+        },
         "activity": [
-            ("Priya Nair", "Is there a work from home allowance for internet bills?"),
             ("Arjun Rao", "Do we get any WFH allowance for internet?"),
             ("Sneha Iyer", "Can I get reimbursed for a gym membership?"),
             ("Arjun Rao", "Can I bring my dog to the office?"),
@@ -52,6 +78,8 @@ COMPANIES = [
     },
     {
         "key": "nimbuscart", "name": "NimbusCart", "domain": "nimbuscart.demo",
+        "tagline": "E-commerce startup. Its Expense Policy changed (v2 is a Word file), stock options are in "
+                   "an HR-only file, and two documents disagree about the remote work allowance.",
         "people": [("Kabir Shah", "owner"), ("Meera Joshi", "hr"), ("Dev Patil", "employee"),
                    ("Ananya Kulkarni", "employee"), ("Rohan Gupta", "employee")],
         "docs": [
@@ -63,14 +91,35 @@ COMPANIES = [
             ("expense_policy_v1.md", "Expense Policy", "everyone", None),
             ("expense_policy_v2.docx", "Expense Policy", None, "Expense Policy"),
         ],
+        "samples": {
+            "employee": [
+                {"q": "How many days of paid time off do I get per year?",
+                 "shows": "A normal policy question with a citation."},
+                {"q": "What is the daily limit for meals when travelling for work?",
+                 "shows": "Version control: answered from Expense Policy v2 (a Word file), never from v1."},
+                {"q": "Which password manager should I use?",
+                 "shows": "Answer from the IT and Devices Policy."},
+                {"q": "Is there a one-time home office setup allowance?",
+                 "shows": "Answer from the Remote Work Policy."},
+                {"q": "What is the ESOP vesting schedule?",
+                 "shows": "Access control: stock option rules are HR-only, so the question goes to HR."},
+                {"q": "Is there a company car lease scheme?",
+                 "shows": "Not in any document: sent to HR. Then switch to HR, answer it, switch back.", "loop": True},
+            ],
+            "hr": [
+                {"q": "What is the vesting schedule for stock options?",
+                 "shows": "HR can see the HR-only ESOP guidelines."},
+            ],
+        },
         "activity": [
-            ("Dev Patil", "Is there a company car lease scheme?"),
             ("Rohan Gupta", "Do we have a car lease policy?"),
         ],
         "hr_answers": [],
     },
     {
         "key": "carepoint", "name": "CarePoint Hospitals", "domain": "carepoint.demo",
+        "tagline": "Hospital chain. Its Shift and Roster Policy changed, the Infection Control SOP is a PDF, "
+                   "and the disciplinary procedure is HR-only.",
         "people": [("Lakshmi Sundaram", "owner"), ("Vikram Raghavan", "hr"), ("Divya Krishnan", "employee"),
                    ("Suresh Babu", "employee"), ("Fatima Sheikh", "employee")],
         "docs": [
@@ -81,9 +130,28 @@ COMPANIES = [
             ("disciplinary_procedure_hr_only.md", "Disciplinary Procedure", "hr_only", None),
             ("shift_roster_policy_v2.md", "Shift and Roster Policy", None, "Shift and Roster Policy"),
         ],
+        "samples": {
+            "employee": [
+                {"q": "How much is the night shift allowance?",
+                 "shows": "Version control: answered from Shift and Roster Policy v2, never from v1."},
+                {"q": "Which bin is used for sharps waste?",
+                 "shows": "Answer found inside a PDF (the Infection Control SOP)."},
+                {"q": "How many days of earned leave do staff get?",
+                 "shows": "A normal policy question with a citation."},
+                {"q": "Is there a subsidy on meals in the staff cafeteria?",
+                 "shows": "Answer from the Staff Handbook."},
+                {"q": "How many days do I have to reply to a show-cause notice?",
+                 "shows": "Access control: the disciplinary procedure is HR-only, so the question goes to HR."},
+                {"q": "Can I bring my child to work?",
+                 "shows": "Not in any document: sent to HR. Then switch to HR, answer it, switch back.", "loop": True},
+            ],
+            "hr": [
+                {"q": "How long does a written warning stay on record?",
+                 "shows": "HR can see the HR-only disciplinary procedure."},
+            ],
+        },
         "activity": [
-            ("Divya Krishnan", "Is there a cab facility for night shift staff?"),
-            ("Fatima Sheikh", "Do night shift nurses get a cab home?"),
+            ("Fatima Sheikh", "Is there a creche facility for staff children?"),
         ],
         "hr_answers": [],
     },
@@ -101,14 +169,25 @@ def _file_bytes(company_key: str, filename: str) -> tuple[bytes, str]:
     return path.read_bytes(), path.name
 
 
-def seed_company(db: Session, spec: dict, with_activity: bool = True) -> dict:
-    company = Company(name=spec["name"])
+def seed_company(db: Session, spec: dict, with_activity: bool = True, as_template: bool = False) -> dict:
+    ai = get_ai()
+    ai.extras_offline = True  # conflict checks / summaries: offline engine, no Gemini requests
+    try:
+        return _seed_company(db, spec, with_activity, as_template)
+    finally:
+        ai.extras_offline = False
+
+
+def _seed_company(db: Session, spec: dict, with_activity: bool, as_template: bool) -> dict:
+    company = Company(name=spec["name"], template_key=spec["key"], is_template=as_template,
+                      sample_questions=spec.get("samples"))
     db.add(company)
     db.flush()
     users = {}
     for name, role in spec["people"]:
         u = User(company_id=company.id, email=email_for(name, spec["domain"]), name=name,
-                 password_hash=hash_password(DEMO_PASSWORD), role=role)
+                 password_hash=hash_password(DEMO_PASSWORD), role=role,
+                 is_active=not as_template)  # templates are locked: visitors get private copies
         db.add(u)
         users[name] = u
     db.flush()
@@ -122,7 +201,7 @@ def seed_company(db: Session, spec: dict, with_activity: bool = True) -> dict:
         db.commit()
     if with_activity:
         for name, text in spec.get("activity", []):
-            ask_question(db, users[name], text)
+            ask_question(db, users[name], text, use_memory=False, answerer=offline_ai())
         for qtext, answer in spec.get("hr_answers", []):
             q = db.execute(select(Question).where(Question.company_id == company.id, Question.text == qtext)).scalar_one()
             from .routers.questions import AnswerBatch, AnswerItem, answer_questions
@@ -134,7 +213,7 @@ def seed_company(db: Session, spec: dict, with_activity: bool = True) -> dict:
 
 def seed_all(db: Session, with_activity: bool = True) -> None:
     for spec in COMPANIES:
-        seed_company(db, spec, with_activity)
+        seed_company(db, spec, with_activity, as_template=True)
         log.info("Seeded %s", spec["name"])
 
 
@@ -143,17 +222,6 @@ def seed_if_empty(db: Session) -> bool:
         return False
     seed_all(db)
     return True
-
-
-def demo_accounts_present(db: Session) -> list[dict]:
-    out = []
-    for spec in COMPANIES:
-        for name, role in spec["people"]:
-            email = email_for(name, spec["domain"])
-            u = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
-            if u is not None and u.is_active:
-                out.append({"company": spec["name"], "name": name, "role": role, "email": email})
-    return out
 
 
 if __name__ == "__main__":
@@ -168,6 +236,6 @@ if __name__ == "__main__":
     with SessionLocal() as s:
         if args.reset or not s.scalar(select(func.count()).select_from(Company)):
             seed_all(s, with_activity=not args.no_activity)
-            print("Demo data created. Password for every demo account:", DEMO_PASSWORD)
+            print("Demo companies created. Open the app and use 'Try the live demo' on the login page.")
         else:
             print("Database already has data - nothing to do (use --reset to start over).")

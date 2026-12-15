@@ -20,7 +20,7 @@ from sqlalchemy import Float, select
 from sqlalchemy.orm import Session
 
 from ..models import Chunk, Document, DocumentVersion, SavedAnswer
-from .ai import cosine, get_ai
+from .ai import cosine, get_ai, offline_ai
 
 
 @dataclass
@@ -45,8 +45,10 @@ def allowed_audiences(role: str) -> tuple[str, ...]:
 
 
 def search_chunks(db: Session, company_id: int, role: str, qvec, k: int = 6,
-                  exclude_document_id: int | None = None) -> list[Hit]:
-    ai = get_ai()
+                  exclude_document_id: int | None = None, provider=None) -> list[Hit]:
+    """`provider` picks the index: normally the main AI's; the offline engine's index is the
+    backup used when Gemini embeddings are unavailable (every passage is stored in both)."""
+    ai = provider or get_ai()
     stmt = (
         select(Chunk, Document, DocumentVersion)
         .join(DocumentVersion, Chunk.version_id == DocumentVersion.id)
@@ -78,24 +80,39 @@ def search_chunks(db: Session, company_id: int, role: str, qvec, k: int = 6,
     return [h for h in hits if h.chunk.company_id == company_id and h.document.company_id == company_id]
 
 
-def find_saved_answer(db: Session, company_id: int, qvec) -> tuple[SavedAnswer | None, float]:
-    """Best reusable HR answer for this question (active, not waiting for re-check)."""
-    ai = get_ai()
+def find_saved_answer(db: Session, company_id: int, qvec, provider=None,
+                      question_text: str | None = None) -> tuple[SavedAnswer | None, float]:
+    """Best reusable HR answer for this question (active, not waiting for re-check).
+
+    Saved answers embedded with the same model are compared directly. Any others (saved while
+    Gemini was unavailable, or looked up while it is) are compared with the free offline
+    embedding of both texts, against the offline threshold."""
+    ai = provider or get_ai()
     rows = db.execute(
         select(SavedAnswer).where(
             SavedAnswer.company_id == company_id,
             SavedAnswer.is_active.is_(True),
             SavedAnswer.needs_review.is_(False),
-            SavedAnswer.embed_model == ai.embed_model,
         )
     ).scalars().all()
     best, best_score = None, 0.0
+    off, off_q = offline_ai(), None
+    off_best, off_score = None, 0.0
     for sa in rows:
-        s = cosine(sa.embedding, qvec)
-        if s > best_score:
-            best, best_score = sa, s
+        if sa.embed_model == ai.embed_model:
+            s = cosine(sa.embedding, qvec)
+            if s > best_score:
+                best, best_score = sa, s
+        elif question_text:
+            if off_q is None:
+                off_q = off.embed([question_text], kind="query")[0]
+            s = cosine(off.embed([sa.question_text])[0], off_q)
+            if s > off_score:
+                off_best, off_score = sa, s
     if best is not None and best_score >= ai.thresholds.cache_min:
         return best, best_score
+    if off_best is not None and off_score >= off.thresholds.cache_min:
+        return off_best, off_score
     return None, best_score
 
 

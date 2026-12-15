@@ -85,6 +85,30 @@ def init_db() -> None:
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(engine)
+    _add_missing_columns()
+
+
+def _add_missing_columns() -> None:
+    """Tiny automatic migration: `create_all` makes new tables but never adds new columns to
+    existing ones. For every model column missing in the database, run ALTER TABLE ADD COLUMN
+    (only columns that may be empty or have a database default, so existing rows stay valid)."""
+    from sqlalchemy import inspect
+
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in existing or not (col.nullable or col.server_default is not None):
+                    continue
+                ddl = f'ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(engine.dialect)}'
+                if col.server_default is not None:
+                    default = col.server_default.arg
+                    default = default.compile(engine) if hasattr(default, "compile") else default
+                    ddl += f" DEFAULT {default}"
+                conn.execute(text(ddl))
 
 
 def get_db():

@@ -3,8 +3,10 @@
 import { useEffect, useState } from 'react'
 import { api, fmtDate } from '../api'
 import MicButton from '../components/MicButton'
+import { DemoTip, useDemo } from '../demo'
 
 export default function Inbox() {
+  const demo = useDemo()
   const [data, setData] = useState(null)
   const [drafts, setDrafts] = useState({}) // key -> { answer, save }
   const [busy, setBusy] = useState(false)
@@ -46,6 +48,12 @@ export default function Inbox() {
         <h1>Questions Inbox</h1>
         <span className="muted">{data.total} unanswered question{data.total === 1 ? '' : 's'} in {data.groups.length} group{data.groups.length === 1 ? '' : 's'}</span>
       </div>
+      <DemoTip title="Demo guide - you are HR now">
+        The employee's question is here, grouped with similar questions from colleagues. Type an answer in its box
+        (or use the 🎤 mic), keep <b>"Save this answer for future questions"</b> ticked, and press <b>Send</b>.
+        Groups you leave empty stay in the inbox. Then switch back to the employee and open <b>My Questions</b>.
+        {demo?.employee && <div className="demo-actions"><button className="btn small" onClick={() => demo.switchTo(demo.employee, '/my-questions')}>Switch back to {demo.employee.name} (employee) → My Questions</button></div>}
+      </DemoTip>
       <p className="muted">These questions couldn't be answered from your documents. Similar questions are grouped, so one answer reaches everyone who asked. Skip any you're not ready for - they stay here.</p>
       {msg && <div className="alert info">{msg}</div>}
       {data.groups.length === 0 && <div className="card muted">🎉 Inbox zero - nothing waiting.</div>}

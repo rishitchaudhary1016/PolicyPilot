@@ -12,6 +12,7 @@ from ..config import settings
 from ..db import get_db
 from ..deps import get_current_user, require_hr
 from ..models import AUDIENCES, Chunk, Document, DocumentVersion, User
+from ..services.ai import AIUnavailable, get_ai
 from ..services.documents import ingest_document, retire_version
 from ..services.parsing import UnsupportedFile
 from ..services.retrieval import allowed_audiences
@@ -90,6 +91,10 @@ async def upload_document(
     except LookupError:
         db.rollback()
         raise HTTPException(404, "Document not found")
+    except AIUnavailable:
+        db.rollback()
+        raise HTTPException(503, "The AI service is busy right now (daily limit reached). "
+                                 "Please try the upload again later.")
     db.commit()
     db.refresh(res.document)
     return {
@@ -148,5 +153,6 @@ def document_chunks(doc_id: int, user: User = Depends(require_hr), db: Session =
     """Debug view for HR: how the current version was split into passages."""
     d = _get_doc(db, user, doc_id)
     cur = next((v for v in d.versions if v.is_current), None)
-    rows = db.execute(select(Chunk).where(Chunk.version_id == cur.id).order_by(Chunk.chunk_index)).scalars() if cur else []
+    rows = db.execute(select(Chunk).where(Chunk.version_id == cur.id, Chunk.embed_model == get_ai().embed_model)
+                      .order_by(Chunk.chunk_index)).scalars() if cur else []
     return [{"index": c.chunk_index, "page": c.page, "section": c.section, "text": c.text} for c in rows]

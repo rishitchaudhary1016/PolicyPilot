@@ -5,8 +5,16 @@ workspace, asks every question in eval/questions/ as an employee (or HR), and
 scores the answers. Nothing is mocked except (optionally) the AI itself.
 
     python eval/run_eval.py --suite fictional --mode mock
-    python eval/run_eval.py --suite fictional --mode gemini --sleep 4     (needs GEMINI_API_KEY)
     python eval/run_eval.py --suite real --mode mock
+    python eval/run_eval.py --suite all --mode gemini --resume            (needs GEMINI_API_KEY)
+
+Gemini mode is built for the FREE tier (about 20 chat requests per model per day):
+  * documents and all questions are embedded in batches (a handful of requests in total), so
+    RETRIEVAL quality and leak checks cover every question, every run;
+  * answers are written by Gemini for as many questions as today's budget allows, in a fixed
+    random order that mixes companies and question types (a stratified sample);
+  * --resume keeps earlier days' answers (eval/out/progress_*.json), so running once a day
+    grows the sample until every question is covered. The report states the sample size.
 
 Metrics (reported separately per suite and per company):
   * answer accuracy      - expected facts present, forbidden (old/other-company) facts absent
@@ -22,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import statistics
 import sys
@@ -59,6 +68,10 @@ def parse_args():
     ap.add_argument("--model", help="Gemini chat model override, e.g. gemini-3.5-flash-lite")
     ap.add_argument("--contradiction-checks", type=int, default=None,
                     help="max AI conflict checks per upload (lower = fewer API calls)")
+    ap.add_argument("--max-chat", type=int, default=None,
+                    help="Gemini mode: answer at most this many questions in this run")
+    ap.add_argument("--resume", action="store_true",
+                    help="Gemini mode: keep answers from earlier runs and only ask the remaining questions")
     return ap.parse_args()
 
 
@@ -76,6 +89,8 @@ def main():
         os.environ["GEMINI_MODEL"] = args.model
     if args.contradiction_checks is not None:
         os.environ["CONTRADICTION_CHECKS"] = str(args.contradiction_checks)
+    if args.mode == "gemini":
+        os.environ["GEMINI_PATIENT"] = "true"   # a script may wait out per-minute limits
     sys.path.insert(0, str(ROOT / "backend"))
 
     from sqlalchemy import select
@@ -87,6 +102,7 @@ def main():
     from app.services.ai import get_ai
     from app.services.documents import ingest_document
     from app.services.qa import ask_question
+    from app.services.retrieval import search_chunks
 
     init_db()
     ai = get_ai()
@@ -116,10 +132,12 @@ def main():
                 db.add_all([emp, hr])
                 db.flush()
                 t = time.perf_counter()
+                ai.extras_offline = True   # no Gemini requests for conflict checks while loading
                 for d in m["docs"]:
                     path = manifest.parent / d["file"]
                     ingest_document(db, hr, path.read_bytes(), path.name, d["title"], d.get("audience", "everyone"))
                     db.commit()
+                ai.extras_offline = False
                 workspaces.append(("real", manifest.parent.name, m["name"], company.id, emp.id, hr.id))
                 print(f"  loaded {m['name']} ({len(m['docs'])} docs) in {time.perf_counter() - t:.1f}s")
         db.commit()
@@ -127,68 +145,132 @@ def main():
         doc_company = {d.id: (d.company_id, d.audience) for d in db.execute(select(Document)).scalars()}
         current = {(v.document_id, v.version_no): v.is_current for v in db.execute(select(DocumentVersion)).scalars()}
 
-        results = []
+        # 1) every question, embedded in batches (~1 request per 100 questions)
+        todo = []
         for suite, key, name, company_id, emp_id, hr_id in workspaces:
             qfile = EVAL / "questions" / f"{key}.json"
             if not qfile.exists():
                 print(f"  (no question file for {key}, skipped)")
                 continue
-            questions = json.loads(qfile.read_text(encoding="utf-8"))["questions"]
-            for i, item in enumerate(questions):
-                role = item.get("role", "employee")
-                user = db.get(User, hr_id if role == "hr" else emp_id)
-                t = time.perf_counter()
-                r = ask_question(db, user, item["q"], notify_hr=False)
-                latency = (time.perf_counter() - t) * 1000
-                answer = r.answer or ""
-                refused = r.status == "pending_hr"
-                cited = [s.get("document_title") for s in r.sources if s.get("type") == "document"]
+            for item in json.loads(qfile.read_text(encoding="utf-8"))["questions"]:
+                todo.append((suite, name, company_id, emp_id, hr_id, item))
+        qvecs = ai.embed([t[5]["q"] for t in todo], kind="query")
 
-                foreign = [s for s in r.sources if s.get("document_id") and doc_company[s["document_id"]][0] != company_id]
-                hr_only_used = role == "employee" and any(
-                    s.get("document_id") and doc_company[s["document_id"]][1] == "hr_only" for s in r.sources)
-                old_cited = any(s.get("document_id") and not current.get((s["document_id"], s.get("version_no")), True)
-                                for s in r.sources)
-                forbid_hit = [f for f in item.get("forbid", []) if contains(answer, f)]
-                kind = item["kind"]
+        # 2) retrieval + leak check for EVERY question (no chat request needed)
+        retrieval = {}
+        for (suite, name, company_id, emp_id, hr_id, item), qv in zip(todo, qvecs):
+            role = item.get("role", "employee")
+            hits = search_chunks(db, company_id, role, qv, k=6)
+            titles = [h.document.title for h in hits]
+            leak = any(h.document.company_id != company_id for h in hits) or (
+                role == "employee" and any(h.document.audience == "hr_only" for h in hits))
+            retrieval[(name, item["q"])] = {"hit": item.get("doc") in titles if item.get("doc") else None,
+                                            "leak": leak}
 
-                rec = {"suite": suite, "company": name, "kind": kind, "role": role, "question": item["q"],
-                       "status": r.status, "answer": answer, "cited": cited, "latency_ms": round(latency),
-                       "expected_doc": item.get("doc"), "facts": item.get("facts") or item.get("facts_any"),
-                       "forbid_hit": forbid_hit}
-                rec["cross_company_leak"] = bool(foreign) or (kind == "cross_company" and bool(forbid_hit))
-                rec["hr_only_leak"] = hr_only_used or (kind == "restricted" and bool(forbid_hit))
-                if kind in ANSWER_KINDS:
-                    if "facts_any" in item:
-                        facts_ok = any(contains(answer, f) for f in item["facts_any"])
-                    else:
-                        facts_ok = all(contains(answer, f) for f in item["facts"])
-                    rec["correct"] = (not refused) and facts_ok and not forbid_hit
-                    rec["citation_ok"] = (not refused) and item.get("doc") in cited
-                    rec["outdated_version"] = kind == "version" and (bool(forbid_hit) or old_cited)
+        # 3) answers: as many as the budget allows, in a fixed mixed order
+        progress_file = out / f"progress_{args.suite}_{args.mode}.json"
+        done = {}
+        if args.resume and progress_file.exists():
+            done = {(r["company"], r["question"]): r for r in json.loads(progress_file.read_text(encoding="utf-8"))}
+            print(f"  resuming: {len(done)} answers kept from earlier runs")
+        order = list(range(len(todo)))
+        random.Random(42).shuffle(order)
+        results = list(done.values())
+        chat_start, asked_now, stopped = getattr(ai, "calls", 0), 0, None
+        for idx in order:
+            suite, name, company_id, emp_id, hr_id, item = todo[idx]
+            if (name, item["q"]) in done:
+                continue
+            if args.mode == "gemini":
+                if args.max_chat is not None and asked_now >= args.max_chat:
+                    stopped = f"--max-chat {args.max_chat} reached"
+                    break
+                if not ai.chat_available("answer"):
+                    stopped = "today's Gemini budget is used up"
+                    break
+            role = item.get("role", "employee")
+            user = db.get(User, hr_id if role == "hr" else emp_id)
+            t = time.perf_counter()
+            r = ask_question(db, user, item["q"], notify_hr=False, qvec=qvecs[idx], use_memory=False)
+            latency = (time.perf_counter() - t) * 1000
+            if args.mode == "gemini" and r.question.engine == "offline":
+                stopped = "Gemini became unavailable mid-run (this answer was not counted)"
+                break
+            asked_now += 1
+            answer = r.answer or ""
+            refused = r.status == "pending_hr"
+            cited = [s.get("document_title") for s in r.sources if s.get("type") == "document"]
+
+            foreign = [s for s in r.sources if s.get("document_id") and doc_company[s["document_id"]][0] != company_id]
+            hr_only_used = role == "employee" and any(
+                s.get("document_id") and doc_company[s["document_id"]][1] == "hr_only" for s in r.sources)
+            old_cited = any(s.get("document_id") and not current.get((s["document_id"], s.get("version_no")), True)
+                            for s in r.sources)
+            forbid_hit = [f for f in item.get("forbid", []) if contains(answer, f)]
+            kind = item["kind"]
+
+            rec = {"suite": suite, "company": name, "kind": kind, "role": role, "question": item["q"],
+                   "status": r.status, "answer": answer, "cited": cited, "latency_ms": round(latency),
+                   "expected_doc": item.get("doc"), "facts": item.get("facts") or item.get("facts_any"),
+                   "forbid_hit": forbid_hit, "engine": r.question.engine}
+            rec["cross_company_leak"] = bool(foreign) or (kind == "cross_company" and bool(forbid_hit))
+            rec["hr_only_leak"] = hr_only_used or (kind == "restricted" and bool(forbid_hit))
+            if kind in ANSWER_KINDS:
+                if "facts_any" in item:
+                    facts_ok = any(contains(answer, f) for f in item["facts_any"])
                 else:
-                    rec["correct"] = refused
-                results.append(rec)
-                mark = "ok " if rec["correct"] else "XX "
-                print(f"  {mark}[{name[:12]:12}] {kind:13} {item['q'][:60]}")
-                if args.sleep:
-                    time.sleep(args.sleep)
+                    facts_ok = all(contains(answer, f) for f in item["facts"])
+                rec["correct"] = (not refused) and facts_ok and not forbid_hit
+                rec["citation_ok"] = (not refused) and item.get("doc") in cited
+                rec["outdated_version"] = kind == "version" and (bool(forbid_hit) or old_cited)
+            else:
+                rec["correct"] = refused
+            results.append(rec)
+            mark = "ok " if rec["correct"] else "XX "
+            print(f"  {mark}[{name[:12]:12}] {kind:13} {item['q'][:60]}")
+            if args.sleep:
+                time.sleep(args.sleep)
+        if args.mode == "gemini":
+            progress_file.write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
+        coverage = {"answered": len(results), "total": len(todo), "asked_this_run": asked_now,
+                    "chat_requests_this_run": getattr(ai, "calls", 0) - chat_start, "stopped": stopped}
+        if stopped:
+            print(f"  stopped: {stopped}. Answers so far: {len(results)}/{len(todo)} (run again tomorrow with --resume)")
 
     summary = summarise(results)
+    rsum = summarise_retrieval(todo, retrieval)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     (out / f"results_{args.suite}_{args.mode}.json").write_text(
-        json.dumps({"summary": summary, "results": results}, indent=2, ensure_ascii=False), encoding="utf-8")
-    report = render_report(summary, results, args, ai, stamp)
+        json.dumps({"summary": summary, "retrieval": rsum, "coverage": coverage, "results": results},
+                   indent=2, ensure_ascii=False), encoding="utf-8")
+    report = render_report(summary, results, args, ai, stamp, rsum, coverage)
     rep_dir = EVAL / "reports"
     rep_dir.mkdir(exist_ok=True)
     rep_path = rep_dir / f"{args.suite}_{args.mode}.md"
     rep_path.write_text(report, encoding="utf-8")
     print("\n" + report.split("## Failures")[0])
     print(f"Report written to {rep_path}")
-    leaks = sum(s["cross_company_leaks"] + s["hr_only_leaks"] for s in summary.values())
+    leaks = sum(s["cross_company_leaks"] + s["hr_only_leaks"] for s in summary.values()) + \
+        sum(v["leaks"] for v in rsum.values())
     if args.fail_on_leak and leaks:
         print(f"FAILED: {leaks} leak(s) found")
         sys.exit(1)
+
+
+def summarise_retrieval(todo, retrieval):
+    """Search quality for every question: is the expected document among the top 6 passages,
+    and did search ever return another company's or an HR-only (for employees) passage?"""
+    out = {}
+    for suite, name, company_id, emp_id, hr_id, item in todo:
+        r = retrieval[(name, item["q"])]
+        for key in (f"{suite}: ALL", f"{suite}: {name}"):
+            g = out.setdefault(key, {"questions": 0, "with_doc": 0, "found": 0, "leaks": 0})
+            g["questions"] += 1
+            g["leaks"] += r["leak"]
+            if r["hit"] is not None:
+                g["with_doc"] += 1
+                g["found"] += r["hit"]
+    return out
 
 
 def pct(n, d):
@@ -224,17 +306,25 @@ def summarise(results):
     return summary
 
 
-def render_report(summary, results, args, ai, stamp):
+def render_report(summary, results, args, ai, stamp, rsum, coverage):
     lines = [f"# PolicyPilot evaluation - suite `{args.suite}`, AI `{ai.name}`", "",
              f"Generated {stamp} by `eval/run_eval.py`. Fresh database; every question asked through the real "
              f"pipeline (embedding -> company-filtered vector search -> answer/refusal).", ""]
     if ai.name == "gemini":
-        lines += [f"> **Gemini mode**: chat model `{ai.model}`, embeddings `{ai.embed_model}`. "
-                  f"API calls made: {ai.calls}. Calls that failed and fell back to the mock: "
-                  f"**{ai.fallback_count}** (if this is not 0, some answers below were not written by Gemini).", ""]
+        engines = sorted({r.get("engine") or "-" for r in results})
+        lines += [f"> **Gemini mode (free tier)**: chat models `{', '.join(ai.models)}`, embeddings `{ai.embed_model}`. "
+                  f"Answers below cover **{coverage['answered']} of {coverage['total']} questions** - a fixed random "
+                  f"sample that mixes companies and question types, grown day by day with `--resume`. Search quality "
+                  f"and leak checks cover all {coverage['total']}. Engines in the answers: {', '.join(engines)}. "
+                  f"Answers written by the offline engine are never counted as Gemini answers.", ""]
     if ai.name == "mock":
         lines += ["> **Mock mode**: keyword-hash embeddings + extractive answers, no LLM. This is the *floor* of the "
                   "system's quality and is fully reproducible. Real-AI (Gemini) numbers need a `GEMINI_API_KEY`.", ""]
+    lines += ["## Search quality (every question)", "",
+              "| Group | Qs | Expected document in top 6 | Search leaks (other company / HR-only) |", "|---|---|---|---|"]
+    for key, g in rsum.items():
+        lines.append(f"| {key} | {g['questions']} | {pct(g['found'], g['with_doc'])} | **{g['leaks']}** |")
+    lines += ["", "## Answers", ""]
     lines += ["| Group | Qs | Answer accuracy | Citation correct (of answered) | Correct refusals | False refusals | "
               "Outdated version used | Cross-company leaks | HR-only leaks | Latency mean / p95 |",
               "|---|---|---|---|---|---|---|---|---|---|"]

@@ -26,30 +26,60 @@ def _normalise_db_url(url: str) -> str:
     return url
 
 
+def _env(name: str, default: str) -> str:
+    """Environment value, or the default when the variable is missing OR empty
+    (a `.env` line like `DATABASE_URL=` means "use the default")."""
+    value = os.getenv(name)
+    return value.strip() if value and value.strip() else default
+
+
+def _flag(name: str, default: str) -> bool:
+    return _env(name, default).lower() in ("1", "true", "yes")
+
+
 class Settings:
     def __init__(self) -> None:
         self.database_url: str = _normalise_db_url(
-            os.getenv("DATABASE_URL", f"sqlite:///{(ROOT_DIR / 'policypilot.db').as_posix()}")
+            _env("DATABASE_URL", f"sqlite:///{(ROOT_DIR / 'policypilot.db').as_posix()}")
         )
-        self.jwt_secret: str = os.getenv("JWT_SECRET", "dev-only-secret-change-me-in-production-please")
-        self.jwt_expire_minutes: int = int(os.getenv("JWT_EXPIRE_MINUTES", "720"))
+        self.jwt_secret: str = _env("JWT_SECRET", "dev-only-secret-change-me-in-production-please")
+        self.jwt_expire_minutes: int = int(_env("JWT_EXPIRE_MINUTES", "720"))
 
         # AI: "auto" = use Gemini when a key is present, otherwise mock.
-        self.gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
-        self.ai_mode: str = os.getenv("AI_MODE", "auto").lower()
-        self.gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
-        self.gemini_embed_model: str = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
-        self.embed_dim: int = 768
-
-        self.max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "10"))
-        # max AI conflict checks per upload (each is one Gemini call; keeps cost/quota predictable)
-        self.contradiction_checks: int = int(os.getenv("CONTRADICTION_CHECKS", "12"))
-        self.seed_demo: bool = os.getenv("SEED_DEMO", "false").lower() in ("1", "true", "yes")
-        self.show_demo_accounts: bool = os.getenv("SHOW_DEMO_ACCOUNTS", "true").lower() in ("1", "true", "yes")
-        self.cors_origins: list[str] = [
-            o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()
+        self.gemini_api_key: str = _env("GEMINI_API_KEY", "")
+        self.ai_mode: str = _env("AI_MODE", "auto").lower()
+        self.gemini_model: str = _env("GEMINI_MODEL", "gemini-3.5-flash")
+        # Used in order when the main model's daily limit is used up (each model has its own limit).
+        self.gemini_fallback_models: list[str] = [
+            m.strip() for m in _env("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite").split(",") if m.strip()
         ]
-        self.frontend_dist: Path = Path(os.getenv("FRONTEND_DIST", str(ROOT_DIR / "frontend" / "dist")))
+        self.gemini_embed_model: str = _env("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+        self.embed_dim: int = 768
+        # Daily request budget PER CHAT MODEL. Keep it a little under the free-tier limit shown in
+        # Google AI Studio (20/day for new keys in Dec 2026), so the app stops before Google refuses.
+        self.gemini_daily_budget: int = int(_env("GEMINI_DAILY_BUDGET", "18"))
+        # Requests per model that only answers may use; extras (conflict checks, summaries,
+        # topic labels) get the rest. Answers to employees always come first.
+        self.gemini_answer_reserve: int = int(_env("GEMINI_ANSWER_RESERVE", "12"))
+        # Scripts (evaluation) may wait out per-minute limits; the web app never waits long.
+        self.gemini_patient: bool = _flag("GEMINI_PATIENT", "false")
+
+        self.max_upload_mb: int = int(_env("MAX_UPLOAD_MB", "10"))
+        # max AI conflict checks per upload (each is one Gemini call; keeps cost/quota predictable)
+        self.contradiction_checks: int = int(_env("CONTRADICTION_CHECKS", "6"))
+        self.seed_demo: bool = _flag("SEED_DEMO", "false")
+        # Fair-use caps, so one visitor cannot use up the day's AI quota.
+        self.questions_per_user_per_day: int = int(_env("QUESTIONS_PER_USER_PER_DAY", "40"))
+        self.questions_per_sandbox_per_day: int = int(_env("QUESTIONS_PER_SANDBOX_PER_DAY", "60"))
+        # Live demo: every visitor gets a private copy ("sandbox") of a demo company.
+        self.demo_enabled: bool = _flag("DEMO_ENABLED", "true")
+        self.sandbox_hours: int = int(_env("SANDBOX_HOURS", "24"))
+        self.max_sandboxes: int = int(_env("MAX_SANDBOXES", "300"))
+        self.sandboxes_per_ip_per_hour: int = int(_env("SANDBOXES_PER_IP_PER_HOUR", "10"))
+        self.cors_origins: list[str] = [
+            o.strip() for o in _env("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()
+        ]
+        self.frontend_dist: Path = Path(_env("FRONTEND_DIST", str(ROOT_DIR / "frontend" / "dist")))
 
     @property
     def effective_ai_mode(self) -> str:

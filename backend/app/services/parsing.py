@@ -38,7 +38,21 @@ def _looks_like_heading(line: str) -> bool:
 
 def _clean_heading(line: str) -> str:
     line = re.sub(r"^\d+(\.\d+)*\.?\s+", "", line.strip())
-    return line.title() if line.isupper() else line
+    if not line.isupper():
+        return line
+    # "PASSWORD AND VPN RULES" -> "Password and VPN Rules": title case, but short words like
+    # VPN/MFA/USB/IT (3 letters or fewer) keep their capitals - almost always acronyms.
+    small = {"AND", "OF", "THE", "FOR", "TO", "IN", "ON", "A", "AN", "OR"}
+    words = line.split()
+    out = []
+    for i, w in enumerate(words):
+        if w in small and i:
+            out.append(w.lower())
+        elif len(w) <= 3 and w.isalpha():
+            out.append(w)
+        else:
+            out.append(w.capitalize())
+    return " ".join(out)
 
 
 def parse_pdf(data: bytes) -> list[Segment]:

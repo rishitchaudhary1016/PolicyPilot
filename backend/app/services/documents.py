@@ -135,6 +135,9 @@ def ingest_document(db: Session, user: User, data: bytes, filename: str, title: 
     return result
 
 
+OFFLINE_CONFLICT_CHECKS = 40
+
+
 def detect_contradictions(db: Session, version: DocumentVersion, doc: Document,
                           new_chunks: list[Chunk]) -> list[Contradiction]:
     ai = get_ai()
@@ -145,9 +148,14 @@ def detect_contradictions(db: Session, version: DocumentVersion, doc: Document,
                 candidates.append((hit.score, ch, hit))
     candidates.sort(key=lambda t: t[0], reverse=True)
 
+    # CONTRADICTION_CHECKS limits paid Gemini requests per upload. The offline checker is free,
+    # so it looks at many more candidate pairs (a low limit there missed real contradictions).
+    uses_gemini = bool(getattr(ai, "_extras_ok", lambda: False)())
+    limit = settings.contradiction_checks if uses_gemini else OFFLINE_CONFLICT_CHECKS
+
     found: list[Contradiction] = []
     seen: set[tuple[int, int]] = set()
-    for _, ch, hit in candidates[:settings.contradiction_checks]:
+    for _, ch, hit in candidates[:limit]:
         if (ch.id, hit.chunk.id) in seen:
             continue
         seen.add((ch.id, hit.chunk.id))

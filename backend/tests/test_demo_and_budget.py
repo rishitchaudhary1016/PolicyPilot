@@ -207,7 +207,7 @@ def test_sandboxes_are_private_copies_and_templates_are_locked(client):
                                                       headers=v1).json()["access_token"]}
     group = client.get("/api/inbox", headers=v1_hr).json()["groups"][0]
     client.post("/api/inbox/answer", headers=v1_hr, json={"answers": [
-        {"question_ids": group["question_ids"], "answer": "Yes, Rs 1000 per month."}]})
+        {"question_ids": group["question_ids"], "answer": "Yes, Rs 1000 per month.", "save_for_future": True}]})
     assert client.post("/api/ask", json={"question": q}, headers=v1).json()["status"] == "answered_cache"
 
     # Visitor 2's copy is untouched
@@ -295,3 +295,19 @@ def test_pages_cannot_be_framed_by_other_sites(client):
     r = client.get("/api/health")
     assert r.headers["content-security-policy"] == "frame-ancestors 'none'"
     assert r.headers["x-frame-options"] == "DENY"
+
+
+def test_every_demo_company_has_its_planted_contradiction(client):
+    """Each fictional company has one deliberate contradiction; the free offline checker must find
+    all of them (a too-low check limit once silently missed Infosphere's)."""
+    from app.models import Contradiction
+    from app.seed import COMPANIES
+
+    with SessionLocal() as s:
+        for spec in COMPANIES:
+            seed_company(s, spec, with_activity=False)
+        s.commit()
+        found = sorted(c.explanation for c in s.query(Contradiction).filter(Contradiction.status == "open"))
+    assert len(found) == 3
+    for a, b in (("21", "18"), ("5000", "4000"), ("10", "12")):
+        assert any(f"says {a} " in e and f"says {b} " in e for e in found), found

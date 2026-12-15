@@ -109,7 +109,7 @@ def inbox(user: User = Depends(require_hr), db: Session = Depends(get_db)):
 class AnswerItem(BaseModel):
     question_ids: list[int] = Field(min_length=1)
     answer: str = Field(min_length=1, max_length=5000)
-    save_for_future: bool = True
+    save_for_future: bool = False   # opt-in: HR must tick "save for future questions"
 
 
 class AnswerBatch(BaseModel):

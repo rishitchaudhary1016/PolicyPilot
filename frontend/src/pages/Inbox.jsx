@@ -18,7 +18,9 @@ export default function Inbox() {
   }, [])
 
   const keyOf = (g) => g.question_ids.join('-')
-  const draft = (g) => drafts[keyOf(g)] || { answer: '', save: true }
+  // "Save for future questions" starts unticked: an answer is only reused for other employees
+  // when HR deliberately ticks it (a quick or informal reply should not become company knowledge).
+  const draft = (g) => drafts[keyOf(g)] || { answer: '', save: false }
   const setDraft = (g, patch) => setDrafts((d) => ({ ...d, [keyOf(g)]: { ...draft(g), ...patch } }))
 
   const filled = data ? data.groups.filter((g) => draft(g).answer.trim()) : []
@@ -50,7 +52,8 @@ export default function Inbox() {
       </div>
       <DemoTip title="Demo guide - you are HR now">
         The employee's question is here, grouped with similar questions from colleagues. Type an answer in its box
-        (or use the 🎤 mic), keep <b>"Save this answer for future questions"</b> ticked, and press <b>Send</b>.
+        (or use the 🎤 mic). Tick <b>"Save this answer for future questions"</b> if it should also answer anyone who
+        asks this later, then press <b>Send</b>.
         Groups you leave empty stay in the inbox. Then switch back to the employee and open <b>My Questions</b>.
         {demo?.employee && <div className="demo-actions"><button className="btn small" onClick={() => demo.switchTo(demo.employee, '/my-questions')}>Switch back to {demo.employee.name} (employee) → My Questions</button></div>}
       </DemoTip>
@@ -80,7 +83,7 @@ export default function Inbox() {
           </div>
           <label className="check">
             <input type="checkbox" checked={draft(g).save} onChange={(e) => setDraft(g, { save: e.target.checked })} />
-            Save this answer for future questions <span className="muted tiny">(turn off for personal answers)</span>
+            Save this answer for future questions <span className="muted tiny">(tick only for official answers that apply to everyone)</span>
           </label>
         </div>
       ))}

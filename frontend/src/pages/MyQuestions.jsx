@@ -17,8 +17,8 @@ export default function MyQuestions() {
       <p className="muted">Everything you've asked. Questions waiting for HR update here when they reply (you'll also get a 🔔 notification).</p>
       <DemoTip>
         If HR has answered your question, it now shows <b>✅ Answered</b> below with HR's reply (and the 🔔 bell has a
-        notification). Go back to <b>Ask a question</b> and ask the same question again: it is answered instantly
-        from the saved HR answer, without waiting for HR.
+        notification). If HR ticked <b>"Save for future questions"</b>, go back to <b>Ask a question</b> and ask the
+        same question again, even in other words: it is answered instantly from the saved HR answer, without waiting for HR.
         {demo?.hr && <div className="demo-actions"><button className="btn small" onClick={() => demo.switchTo(demo.hr)}>Switch to {demo.hr.name} (HR)</button></div>}
       </DemoTip>
       {items.length === 0 && <div className="card muted">You haven't asked anything yet.</div>}

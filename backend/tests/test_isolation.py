@@ -59,7 +59,7 @@ def test_saved_answers_notifications_contradictions_isolated(make_company):
     a = make_company("Alpha Corp")
     b = make_company("Beta Corp")
     q = b.ask("Can I bring my cat to the office?")
-    b.client.post("/api/inbox/answer", json={"answers": [{"question_ids": [q["id"]], "answer": "No pets."}]},
+    b.client.post("/api/inbox/answer", json={"answers": [{"question_ids": [q["id"]], "answer": "No pets.", "save_for_future": True}]},
                   headers=b.hr)
     c = a.client
     assert c.get("/api/saved-answers", headers=a.hr).json() == []

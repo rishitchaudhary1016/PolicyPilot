@@ -8,15 +8,17 @@
 | Backend | FastAPI (Python) |
 | Database | PostgreSQL + pgvector (SQLite fallback for quick local runs/tests) |
 | AI | Google Gemini (answers + `gemini-embedding-001`), plus a free offline mock mode |
-| Quality | 51 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 231 questions |
+| Quality | 53 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 231 questions |
 | Run | `run.bat` / `run.sh`, or `docker compose up` |
+
+🎬 **Demo video (2.5 min):** [PolicyPilot_demo.mp4](PolicyPilot_demo.mp4): employee questions, version control, PDF/Word sources, HR-only access, the HR inbox, contradiction alerts, reports and the full ask → HR → answer loop.
 
 ## Features
 1. **Workspaces & roles**: owner / HR / employee, JWT login, invite links, strict per-company isolation.
 2. **Documents with versions**: PDF, DOCX, TXT, MD. A new version replaces the old one for answering immediately.
 3. **Grounded Q&A (RAG)**: company-filtered vector search, then an answer with citations, or a refusal. HR-only documents are never used for employees.
 4. **Contradiction alerts**: every upload is checked against the company's other documents ("Leave Policy says 21 days, Handbook says 18").
-5. **HR Questions Inbox**: unanswered questions grouped by similarity, answered once for everyone, by typing or 🎤 speech; employees track them under *My Questions* and get notified.
+5. **HR Questions Inbox**: unanswered questions grouped by similarity, answered once for everyone, by typing or 🎤 speech; employees track them under *My Questions* and get notified. Saving an answer for future questions is **opt-in** (HR ticks it).
 6. **HR answers become knowledge**: saved answers answer future similar questions instantly ("HR answer, <date>"). They are flagged for re-checking when a related policy changes.
 7. **Missing-answers report**: "2 employees asked about WFH allowance - not covered in your documents".
 8. **What changed**: employees see a short summary of each policy update.

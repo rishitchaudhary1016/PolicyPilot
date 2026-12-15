@@ -103,7 +103,7 @@ def test_unrelated_document_does_not_flag_saved_answer(make_company):
     a = make_company("Alpha Corp")
     q = a.ask("Can I bring my dog to the office?")
     a.client.post("/api/inbox/answer", json={"answers": [
-        {"question_ids": [q["id"]], "answer": "No pets."}]}, headers=a.hr)
+        {"question_ids": [q["id"]], "answer": "No pets.", "save_for_future": True}]}, headers=a.hr)
     up = a.upload("leave.md", LEAVE_A, "Leave Policy")
     assert up.json()["stale_answers"] == 0
 
@@ -114,3 +114,12 @@ def test_notifications_mark_read(make_company):
     assert a.client.get("/api/notifications", headers=a.hr).json()["unread"] == 1
     a.client.post("/api/notifications/read", json={}, headers=a.hr)
     assert a.client.get("/api/notifications", headers=a.hr).json()["unread"] == 0
+
+
+def test_answers_are_not_saved_unless_hr_ticks_save(make_company):
+    a = make_company("Acme")
+    q = a.ask("Is there a gym membership benefit?")
+    a.client.post("/api/inbox/answer", json={"answers": [{"question_ids": [q["id"]], "answer": "Um, no."}]},
+                  headers=a.hr)
+    assert a.client.get("/api/saved-answers", headers=a.hr).json() == []
+    assert a.ask("Is there a gym membership benefit?", a.emp2)["status"] == "pending_hr"

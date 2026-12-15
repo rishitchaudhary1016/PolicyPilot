@@ -288,7 +288,9 @@ class GeminiProvider:
                 m = re.search(r"retry(?:Delay)?['\"]?\s*[:in]*\s*['\"]?(\d+(?:\.\d+)?)s", msg, re.I)
                 if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
                     wait = float(m.group(1)) + 1 if m else max(delay, 20.0)
-                log.warning("Gemini call failed (%s); retrying in %.0fs", msg[:160], wait)
+                quota = ", ".join(sorted(set(re.findall(r"quotaId['\"]?:\s*['\"]([\w-]+)", msg))))
+                log.warning("Gemini call failed (%s%s); retrying in %.0fs", msg[:120],
+                            f" | quota: {quota}" if quota else "", wait)
                 time.sleep(min(wait, 90))
                 delay = min(delay * 2, 60)
 

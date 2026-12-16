@@ -22,7 +22,7 @@ from ..models import Company, Question, User, utcnow
 from . import memory
 from .ai import AIUnavailable, get_ai, offline_ai
 from .notify import notify_roles
-from .retrieval import find_saved_answer, search_chunks
+from .retrieval import find_saved_answer, index_ready, search_chunks
 
 NOT_FOUND_MESSAGE = (
     "I couldn't find this in your company's documents, so I've sent your question to HR. "
@@ -55,6 +55,11 @@ def ask_question(db: Session, user: User, text: str, notify_hr: bool = True, qve
         mem = memory.lookup(db, mem_key)
 
     index = ai  # which embedding index we search
+    if qvec is None and ai.name != "mock" and not index_ready(db, user.company_id, ai.embed_model):
+        # This company's Gemini index isn't complete yet (e.g. just after setup): search the
+        # offline backup index, which every document always has. The answer can still use Gemini.
+        index = offline_ai()
+        qvec = index.embed([text], kind="query")[0]
     if qvec is None:
         if mem is not None and mem.query_embedding is not None:
             qvec = mem.query_embedding  # remembered: no embedding request either

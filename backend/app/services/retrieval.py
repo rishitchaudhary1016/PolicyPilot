@@ -120,3 +120,17 @@ def mean_vector(vectors) -> np.ndarray:
     m = np.mean(np.stack([np.asarray(v, dtype=np.float32) for v in vectors]), axis=0)
     n = np.linalg.norm(m)
     return m / n if n else m
+
+
+def index_ready(db: Session, company_id: int, embed_model: str) -> bool:
+    """True when every current document version of the company has passages embedded with
+    `embed_model`. False e.g. right after setup, before the Gemini index has been built."""
+    from sqlalchemy import exists
+
+    missing = db.execute(
+        select(DocumentVersion.id)
+        .join(Document, Document.id == DocumentVersion.document_id)
+        .where(Document.company_id == company_id, DocumentVersion.is_current.is_(True),
+               ~exists().where(Chunk.version_id == DocumentVersion.id, Chunk.embed_model == embed_model))
+        .limit(1)).first()
+    return missing is None

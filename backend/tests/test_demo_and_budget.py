@@ -311,3 +311,26 @@ def test_every_demo_company_has_its_planted_contradiction(client):
     assert len(found) == 3
     for a, b in (("21", "18"), ("5000", "4000"), ("10", "12")):
         assert any(f"says {a} " in e and f"says {b} " in e for e in found), found
+
+
+def test_first_start_needs_no_gemini_and_index_is_built_later(client):
+    """Seeding makes zero Gemini requests (so a cold start can't fail on a rate limit). Until the
+    Gemini index exists, questions use the offline backup index; backfill_index adds it later."""
+    from app.services.documents import backfill_index
+    from app.services.retrieval import index_ready
+
+    fake = FakeGemini()
+    fake.embed_down = True                   # Gemini embeddings unavailable during setup
+    set_ai(fake)
+    _seed_template()
+    assert fake.answer_calls == 0
+    v1, _ = _start(client)
+    r = client.post("/api/ask", json={"question": "How many days of earned leave do I get per year?"},
+                    headers=v1).json()
+    assert r["status"] == "answered_docs"     # offline index used, answer still written by "Gemini"
+    with SessionLocal() as s:
+        template_id = s.execute(select(CompanyRow.id).where(CompanyRow.is_template.is_(True))).scalar()
+        assert not index_ready(s, template_id, fake.embed_model)
+        fake.embed_down = False
+        assert backfill_index(s) > 0
+        assert index_ready(s, template_id, fake.embed_model)

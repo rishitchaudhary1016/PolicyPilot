@@ -8,7 +8,7 @@
 | Backend | FastAPI (Python) |
 | Database | PostgreSQL + pgvector (SQLite fallback for quick local runs/tests) |
 | AI | Google Gemini (answers + `gemini-embedding-001`), plus a free offline mock mode |
-| Quality | 53 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 231 questions |
+| Quality | 54 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 231 questions |
 | Run | `run.bat` / `run.sh`, or `docker compose up` |
 
 🎬 **Demo video (2.5 min):** [PolicyPilot_demo.mp4](PolicyPilot_demo.mp4): employee questions, version control, PDF/Word sources, HR-only access, the HR inbox, contradiction alerts, reports and the full ask → HR → answer loop.

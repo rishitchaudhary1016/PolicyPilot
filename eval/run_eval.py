@@ -101,7 +101,7 @@ def main():
     from app.security import hash_password
     from app.seed import COMPANIES, seed_company
     from app.services.ai import get_ai
-    from app.services.documents import ingest_document
+    from app.services.documents import backfill_index, ingest_document
     from app.services.qa import ask_question
     from app.services.retrieval import search_chunks
 
@@ -120,6 +120,12 @@ def main():
                 hr = next(u for u in users if u.role == "hr")
                 workspaces.append(("fictional", spec["key"], spec["name"], res["company"].id, emp.id, hr.id))
                 print(f"  loaded {spec['name']} in {time.perf_counter() - t:.1f}s")
+            db.commit()
+            # seeding is offline-only; build the active AI's search index (batched embeddings)
+            added = backfill_index(db)
+            db.commit()
+            if added:
+                print(f"  built the {ai.embed_model} index: {added} passages")
         if args.suite in ("real", "all"):
             for manifest in sorted((ROOT / "data" / "real").glob("*/manifest.json")):
                 m = json.loads(manifest.read_text(encoding="utf-8"))

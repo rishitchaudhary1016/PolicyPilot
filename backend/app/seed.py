@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from .config import ROOT_DIR
 from .db import Base, SessionLocal, engine, init_db
-from .services.ai import get_ai, offline_ai
+from .services.ai import get_ai, offline_ai, set_ai
 from .models import Company, Document, Question, User
 from .security import hash_password
 from .services.documents import ingest_document
@@ -170,12 +170,15 @@ def _file_bytes(company_key: str, filename: str) -> tuple[bytes, str]:
 
 
 def seed_company(db: Session, spec: dict, with_activity: bool = True, as_template: bool = False) -> dict:
-    ai = get_ai()
-    ai.extras_offline = True  # conflict checks / summaries: offline engine, no Gemini requests
+    """Seeding runs entirely on the free offline engine: zero Gemini requests, so a first start can
+    never fail because of a rate limit. The Gemini search index is added afterwards by
+    `backfill_index` (best effort; until then questions use the offline index)."""
+    main = get_ai()
+    set_ai(offline_ai())
     try:
         return _seed_company(db, spec, with_activity, as_template)
     finally:
-        ai.extras_offline = False
+        set_ai(main)
 
 
 def _seed_company(db: Session, spec: dict, with_activity: bool, as_template: bool) -> dict:

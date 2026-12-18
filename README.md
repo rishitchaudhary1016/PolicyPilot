@@ -2,16 +2,19 @@
 
 **Multi-company HR policy assistant with grounded answers.** A company creates a private workspace, HR uploads its policy documents, and employees ask questions. Answers come **only from that company's own current documents**, with the source shown (document, version, page/section). When the documents don't cover a question, PolicyPilot says so and routes it to HR instead of inventing an answer.
 
+🌐 **Live demo:** https://policypilot-c1157.containers.snapdeploy.app (click **Try the live demo**; no sign-up). It runs on a free tier and sleeps when idle, so the first visit may take about a minute to wake up.
+
 | | |
 |---|---|
 | Frontend | React 19 + Vite |
 | Backend | FastAPI (Python) |
 | Database | PostgreSQL + pgvector (SQLite fallback for quick local runs/tests) |
 | AI | Google Gemini (answers + `gemini-embedding-001`), plus a free offline mock mode |
-| Quality | 54 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 231 questions |
+| Quality | 56 pytest tests (on SQLite **and** Postgres/pgvector in GitHub Actions) + evaluation on 231 questions |
 | Run | `run.bat` / `run.sh`, or `docker compose up` |
+| Hosting | SnapDeploy (Docker, free) + Neon (PostgreSQL + pgvector, free) |
 
-🎬 **Demo video (2.5 min):** [PolicyPilot_demo.mp4](PolicyPilot_demo.mp4): employee questions, version control, PDF/Word sources, HR-only access, the HR inbox, contradiction alerts, reports and the full ask → HR → answer loop.
+🎬 **Demo video (about 3 min, real Gemini answers):** [PolicyPilot_demo.mp4](PolicyPilot_demo.mp4): employee questions, version control, PDF/Word sources, HR-only access, the HR inbox, contradiction alerts, reports and the full ask → HR → answer loop.
 
 ## Features
 1. **Workspaces & roles**: owner / HR / employee, JWT login, invite links, strict per-company isolation.
@@ -27,10 +30,10 @@
 ## Built for the Gemini free tier
 New Gemini keys get about **20 chat requests per model per day**, so PolicyPilot is designed never to break or hang when that runs out:
 - **Budget guard**: counts requests per model per Google day and stops *before* Google refuses. Answers to employees get priority over extras (conflict checks, summaries, topic labels).
-- **Model fallback, then offline**: main model -> `gemini-3.5-flash-lite` (its own limit) -> the free offline engine. A daily-limit error is never retried and never makes a visitor wait; each answer shows a small badge saying which engine wrote it.
+- **Fast model first, then fallback, then offline**: `gemini-3.5-flash-lite` (answers in a few seconds) -> `gemini-3.5-flash` (its own limit) -> the free offline engine. Every Gemini call has a time limit (`GEMINI_TIMEOUT`, 20 s): a slow model is skipped, never waited for, and a daily-limit error is never retried. Each answer shows a small badge saying which engine wrote it.
 - **Backup search index**: every passage is also stored with an offline embedding, so search keeps working if Gemini embeddings are unavailable.
 - **Answer memory**: the same question on byte-identical documents reuses Gemini's earlier answer (the key includes a fingerprint of every current document, so a new version can never get an old answer). Demo copies of one company share it: after the first visitor, the sample questions cost **zero** requests.
-- **Zero-cost setup**: seeding and demo copies make no chat requests; copies reuse stored vectors.
+- **Zero-cost, self-repairing setup**: seeding and demo copies make no chat requests; copies reuse stored vectors. On a hosted database the first-start setup runs in the background (the site answers at once), and any missing or half-made demo company is rebuilt on the next start.
 - **Fair-use caps** per person and per demo copy.
 
 ## Quick start (Windows)

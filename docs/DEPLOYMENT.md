@@ -19,10 +19,8 @@
    docker save policypilot:arm64 | gzip > policypilot-arm64.tar.gz
    ```
    The image is about 110 MB. Building on a normal (x86) laptop emulates ARM64, so it is slower than usual.
-3. **SnapDeploy**: sign up at snapdeploy.dev, then *Deploy → Upload a Docker image* and upload the `.tar.gz`.
-   - Container name `policypilot`, **Application Port `8000`**, size **Small** (free).
-   - Environment variables: `DATABASE_URL` (the Neon string), `GEMINI_API_KEY` (from a **separate Google AI Studio project used only by the live site**, so development and evaluation never use up the visitors' daily quota; leave it out to run on the offline engine), `JWT_SECRET` (a long random string), `SEED_DEMO=true` (loads the three demo companies) and `PORT=8000`.
-4. Deploy. The app is at `https://policypilot.containers.snapdeploy.app`. On first start it loads the demo companies with the offline engine (no Gemini requests), then builds the Gemini search index in the background; until that is ready, questions use the offline index.
+3. **SnapDeploy**: sign up at snapdeploy.dev, then *Deploy → Upload a Docker image* and upload the `.tar.gz`. Container name `policypilot`, **Application Port `8000`** (check it: scrolling over the box changes the number), size **Small** (free). Deploy.
+4. Open the container's settings (⚙) → **Environment Variables** and add: `DATABASE_URL` (the Neon string), `GEMINI_API_KEY` (from a **separate Google AI Studio project used only by the live site**, so development and evaluation never use up the visitors' daily quota; leave it out to run on the offline engine), `JWT_SECRET` (a long random string) and `SEED_DEMO=true` (loads the three demo companies). Saving restarts the app (2-3 minutes). The app is at `https://policypilot-<id>.containers.snapdeploy.app`. On the first start it answers at once and loads the demo companies in the background with the offline engine (no Gemini requests); `/api/health` shows `"setup": "done"` when finished.
 5. To update the live site, build a new image and use *Upload new version* on the container's card (keeps the address and environment values). Note the limit of 5 deploys per 12 hours, failed builds included.
 
 ## Steps: Render + Neon (about 15 minutes, all in your browser)

@@ -19,8 +19,8 @@ from sqlalchemy.orm import Session
 
 from .config import ROOT_DIR
 from .db import Base, SessionLocal, engine, init_db
-from .services.ai import get_ai, offline_ai, set_ai
-from .models import Company, Document, Question, User
+from .services.ai import offline_ai, using_ai
+from .models import Company, Document, DocumentVersion, Question, User
 from .security import hash_password
 from .services.documents import ingest_document
 from .services.qa import ask_question
@@ -173,16 +173,12 @@ def seed_company(db: Session, spec: dict, with_activity: bool = True, as_templat
     """Seeding runs entirely on the free offline engine: zero Gemini requests, so a first start can
     never fail because of a rate limit. The Gemini search index is added afterwards by
     `backfill_index` (best effort; until then questions use the offline index)."""
-    main = get_ai()
-    set_ai(offline_ai())
-    try:
+    with using_ai(offline_ai()):
         return _seed_company(db, spec, with_activity, as_template)
-    finally:
-        set_ai(main)
 
 
 def _seed_company(db: Session, spec: dict, with_activity: bool, as_template: bool) -> dict:
-    company = Company(name=spec["name"], template_key=spec["key"], is_template=as_template,
+    company = Company(name=spec["name"], template_key=spec["key"], is_template=False,
                       sample_questions=spec.get("samples"))
     db.add(company)
     db.flush()
@@ -210,6 +206,7 @@ def _seed_company(db: Session, spec: dict, with_activity: bool, as_template: boo
             from .routers.questions import AnswerBatch, AnswerItem, answer_questions
 
             answer_questions(AnswerBatch(answers=[AnswerItem(question_ids=[q.id], answer=answer)]), hr, db)
+    company.is_template = as_template   # only now: a half-made template is never shown to visitors
     db.commit()
     return {"company": company, "users": users}
 
@@ -220,11 +217,36 @@ def seed_all(db: Session, with_activity: bool = True) -> None:
         log.info("Seeded %s", spec["name"])
 
 
+def _template_complete(db: Session, company: Company, spec: dict) -> bool:
+    versions = db.scalar(select(func.count()).select_from(DocumentVersion)
+                         .where(DocumentVersion.company_id == company.id)) or 0
+    asked = db.scalar(select(func.count()).select_from(Question).where(Question.company_id == company.id)) or 0
+    return company.is_template and versions == len(spec["docs"]) and asked >= len(spec.get("activity", []))
+
+
+def seed_missing(db: Session) -> list[str]:
+    """Create every demo company that is missing or was left half-made (for example when the
+    server was restarted in the middle of a first start). Safe to run on every start."""
+    from .services.sandbox import delete_companies
+
+    made = []
+    for spec in COMPANIES:
+        rows = list(db.execute(select(Company).where(Company.template_key == spec["key"],
+                                                     Company.is_sandbox.is_(False))).scalars())
+        if any(_template_complete(db, c, spec) for c in rows):
+            continue
+        if rows:
+            log.warning("Demo company %s was incomplete; creating it again", spec["name"])
+            delete_companies(db, [c.id for c in rows])
+            db.commit()
+        seed_company(db, spec, with_activity=True, as_template=True)
+        log.info("Seeded %s", spec["name"])
+        made.append(spec["name"])
+    return made
+
+
 def seed_if_empty(db: Session) -> bool:
-    if db.scalar(select(func.count()).select_from(Company)):
-        return False
-    seed_all(db)
-    return True
+    return bool(seed_missing(db))
 
 
 if __name__ == "__main__":

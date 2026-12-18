@@ -334,3 +334,44 @@ def test_first_start_needs_no_gemini_and_index_is_built_later(client):
         fake.embed_down = False
         assert backfill_index(s) > 0
         assert index_ready(s, template_id, fake.embed_model)
+
+
+def test_slow_model_is_skipped_at_once_for_the_next_one():
+    g = _bare_gemini()
+    tried = []
+
+    def call(model):
+        tried.append(model)
+        if model == "model-a":
+            raise RuntimeError("ReadTimeout: The read operation timed out")
+        return "ok"
+
+    t0 = time.perf_counter()
+    assert g._chat(call, "answer") == ("ok", "model-b")
+    assert time.perf_counter() - t0 < 1.0          # no retry or wait on the slow model
+    assert tried == ["model-a", "model-b"]
+
+
+def test_half_made_demo_company_is_created_again(client):
+    from app.models import DocumentVersion
+    from app.seed import COMPANIES, seed_missing
+
+    spec = COMPANIES[0]
+    with SessionLocal() as db:
+        seed_company(db, spec, with_activity=True, as_template=True)
+        db.commit()
+        tpl = db.execute(select(CompanyRow).where(CompanyRow.template_key == spec["key"])).scalar_one()
+        assert tpl.is_template
+        versions = db.scalar(select(func.count()).select_from(DocumentVersion)
+                             .where(DocumentVersion.company_id == tpl.id))
+        assert versions == len(spec["docs"])
+        # simulate a server restart in the middle of seeding: the company never got marked complete
+        tpl.is_template = False
+        db.commit()
+        made = seed_missing(db)
+        assert spec["name"] in made and len(made) == len(COMPANIES)   # the others were missing too
+        assert seed_missing(db) == []                                   # complete now: nothing to do
+        rows = db.execute(select(CompanyRow).where(CompanyRow.template_key == spec["key"],
+                                                   CompanyRow.is_sandbox.is_(False))).scalars().all()
+        assert len(rows) == 1 and rows[0].is_template
+        assert client.get("/api/health").json()["setup"] == "done"

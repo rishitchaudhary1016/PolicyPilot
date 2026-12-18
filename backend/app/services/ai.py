@@ -22,6 +22,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from contextlib import contextmanager
 from functools import lru_cache
 
 import numpy as np
@@ -330,6 +331,8 @@ def _classify(msg: str) -> str:
         return "no_model"
     if "INVALID_ARGUMENT" in msg:
         return "bad_request"
+    if re.search(r"timed? ?out|timeout|deadline", msg, re.I):
+        return "timeout"
     if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
         return "daily" if re.search(r"PerDay|per day|daily", msg, re.I) else "minute"
     return "transient"   # 5xx, timeouts, network blips
@@ -338,6 +341,17 @@ def _classify(msg: str) -> str:
 def _retry_after(msg: str) -> float | None:
     m = re.search(r"retry(?:Delay)?['\"]?\s*[:in]*\s*['\"]?(\d+(?:\.\d+)?)s", msg, re.I)
     return float(m.group(1)) if m else None
+
+
+def _timeout_s() -> float:
+    # Scripts (evaluation) may wait; the web app never keeps a visitor waiting on a slow model.
+    return max(settings.gemini_timeout, 120.0) if settings.gemini_patient else settings.gemini_timeout
+
+
+def _http_options():
+    from google.genai import types
+
+    return types.HttpOptions(timeout=int(_timeout_s() * 1000))
 
 
 class GeminiProvider:
@@ -400,6 +414,9 @@ class GeminiProvider:
                         log.warning("Gemini daily limit reached for %s; using the next option", model)
                         budget.mark_exhausted()
                         break
+                    if kind == "timeout":
+                        log.warning("Gemini %s took longer than %.0fs; trying the next option", model, _timeout_s())
+                        break
                     if kind in ("no_model", "bad_key"):
                         log.error("Gemini %s unusable (%s): %s", model, kind, msg[:160])
                         budget.disabled = True
@@ -429,7 +446,8 @@ class GeminiProvider:
                     self.embed_calls += 1
                     res = self.client.models.embed_content(
                         model=self._raw_embed_model, contents=batch,
-                        config=types.EmbedContentConfig(task_type=task, output_dimensionality=self.dim))
+                        config=types.EmbedContentConfig(task_type=task, output_dimensionality=self.dim,
+                                                        http_options=_http_options()))
                     break
                 except Exception as exc:
                     msg = str(exc)
@@ -437,7 +455,7 @@ class GeminiProvider:
                     if k == "daily":
                         self._embed_blocked_day = _pacific_day()
                     wait = _retry_after(msg) or 2.0 * attempt
-                    if k in ("daily", "no_model", "bad_key", "bad_request") or attempt == 4 or \
+                    if k in ("daily", "no_model", "bad_key", "bad_request", "timeout") or attempt == 4 or \
                             wait > (65 if settings.gemini_patient else 5):
                         raise AIUnavailable(f"embedding failed ({k})") from exc
                     time.sleep(wait)
@@ -452,7 +470,8 @@ class GeminiProvider:
             res = self.client.models.generate_content(
                 model=model, contents=prompt,
                 config=types.GenerateContentConfig(
-                    temperature=0, response_mime_type="application/json", response_schema=schema))
+                    temperature=0, response_mime_type="application/json", response_schema=schema,
+                    http_options=_http_options()))
             return res.parsed if res.parsed is not None else schema.model_validate_json(res.text)
 
         return self._chat(call, priority)
@@ -462,7 +481,8 @@ class GeminiProvider:
 
         def call(model):
             res = self.client.models.generate_content(
-                model=model, contents=prompt, config=types.GenerateContentConfig(temperature=0.2))
+                model=model, contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.2, http_options=_http_options()))
             return (res.text or "").strip()
 
         return self._chat(call, priority)[0]
@@ -547,6 +567,7 @@ class GeminiProvider:
 
 _override = None
 _mock_singleton = None
+_thread = threading.local()   # an engine for this thread only (background seeding)
 
 
 def offline_ai() -> "MockProvider":
@@ -566,7 +587,18 @@ def _build():
 
 def get_ai():
     """The AI provider for this process (tests can swap it with set_ai)."""
-    return _override or _build()
+    return getattr(_thread, "ai", None) or _override or _build()
+
+
+@contextmanager
+def using_ai(provider):
+    """Use `provider` in the current thread only; other threads (web requests) are not affected."""
+    previous = getattr(_thread, "ai", None)
+    _thread.ai = provider
+    try:
+        yield provider
+    finally:
+        _thread.ai = previous
 
 
 def set_ai(provider) -> None:

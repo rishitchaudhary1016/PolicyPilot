@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -29,19 +30,39 @@ async def lifespan(_: FastAPI):
     init_db()
     if settings.jwt_secret.startswith("dev-only-secret") and settings.is_postgres:
         log.warning("JWT_SECRET is the development default - set a long random JWT_SECRET in production!")
-    if settings.seed_demo:
-        from .seed import seed_if_empty
-
-        with SessionLocal() as db:
-            seed_if_empty(db)
-    from .services.documents import backfill_index
-
-    with SessionLocal() as db:
-        added = backfill_index(db)
-        if added:
-            log.info("Search index: added %d passages for the current AI engine", added)
+    if settings.is_postgres and settings.seed_demo:
+        # A hosted database is far away: loading the demo companies makes hundreds of queries, so it
+        # runs in the background and the site answers at once (hosts restart apps that start slowly).
+        threading.Thread(target=_setup, name="setup", daemon=True).start()
+    else:
+        _setup()
     log.info("PolicyPilot ready - database: %s, AI mode: %s", engine.dialect.name, get_ai().name)
     yield
+
+
+SETUP = {"state": "starting"}
+
+
+def _setup() -> None:
+    """Create missing demo companies, then add the Gemini search index. Safe on every start."""
+    from .services.documents import backfill_index
+
+    try:
+        if settings.seed_demo:
+            from .seed import seed_missing
+
+            SETUP["state"] = "loading demo companies"
+            with SessionLocal() as db:
+                seed_missing(db)
+        SETUP["state"] = "building search index"
+        with SessionLocal() as db:
+            added = backfill_index(db)
+            if added:
+                log.info("Search index: added %d passages for the current AI engine", added)
+        SETUP["state"] = "done"
+    except Exception:
+        SETUP["state"] = "failed (see log)"
+        log.exception("First-start setup failed")
 
 
 app = FastAPI(title="PolicyPilot API", version="1.0.0", lifespan=lifespan)
@@ -73,7 +94,8 @@ for r in (auth.router, team.router, documents.router, questions.router, insights
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "database": engine.dialect.name, "ai_mode": get_ai().name, "ai": demo.ai_status()}
+    return {"status": "ok", "database": engine.dialect.name, "ai_mode": get_ai().name, "ai": demo.ai_status(),
+            "setup": SETUP["state"]}
 
 
 @app.exception_handler(Exception)

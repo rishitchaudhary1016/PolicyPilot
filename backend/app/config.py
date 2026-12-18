@@ -48,11 +48,14 @@ class Settings:
         # AI: "auto" = use Gemini when a key is present, otherwise mock.
         self.gemini_api_key: str = _env("GEMINI_API_KEY", "")
         self.ai_mode: str = _env("AI_MODE", "auto").lower()
-        self.gemini_model: str = _env("GEMINI_MODEL", "gemini-3.5-flash")
-        # Used in order when the main model's daily limit is used up (each model has its own limit).
+        # flash-lite first: on the free tier it answers in 1-2 s, while flash can queue for a minute.
+        self.gemini_model: str = _env("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        # Used in order when the main model is out of budget or too slow (each model has its own limit).
         self.gemini_fallback_models: list[str] = [
-            m.strip() for m in _env("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite").split(",") if m.strip()
+            m.strip() for m in _env("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash").split(",") if m.strip()
         ]
+        # Seconds one Gemini request may take before the app moves on (next model, then offline).
+        self.gemini_timeout: float = float(_env("GEMINI_TIMEOUT", "20"))
         self.gemini_embed_model: str = _env("GEMINI_EMBED_MODEL", "gemini-embedding-001")
         self.embed_dim: int = 768
         # Daily request budget PER CHAT MODEL. Keep it a little under the free-tier limit shown in

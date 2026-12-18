@@ -1,28 +1,29 @@
 # Deploying PolicyPilot (free tier)
 
-**Choice: Hugging Face Spaces (app) + Neon (database).** Render is the alternative.
+**Choice: SnapDeploy (app) + Neon (database).** Both are free and need no card.
 
 | Option | Why / why not |
 |---|---|
-| **Hugging Face Spaces (Docker)** ✅ | Free, **no card**, runs our `Dockerfile` as is, 2 vCPU / 16 GB RAM. Sleeps after 48 hours without visitors (first visit then takes about a minute). |
-| Render free web service | Builds our `Dockerfile` straight from GitHub, gives a public `https://...onrender.com` link, but it now asks for a card even for the free plan. Downside: it sleeps after ~15 minutes idle, so the first visit takes ~50 seconds. |
-| **Neon free PostgreSQL** ✅ | Real Postgres with the pgvector extension, free plan doesn't expire. (Render's own free Postgres is deleted after 30 days.) |
-| Google Cloud Run | Excellent, but needs a billing account / card even for the free tier. |
+| **SnapDeploy** ✅ | Free, **no card**, runs our Docker image as is (512 MB RAM, 0.25 vCPU, 100 hours a month; the app uses about 200 MB). Sleeps after ~15 minutes idle, so the first visit then takes 60-90 seconds. |
+| **Neon free PostgreSQL** ✅ | Real Postgres with the pgvector extension, free plan doesn't expire. |
+| Render free web service | Builds our `Dockerfile` straight from GitHub (`render.yaml` is included), but it now asks for a card even for the free plan. |
+| Hugging Face Spaces | Docker Spaces now need a paid plan. |
+| Google Cloud Run | Needs a billing account / card even for the free tier. |
 | Vercel / Netlify | Built for static sites and serverless functions, not a long-running FastAPI + Docker app. |
 
-## Steps: Hugging Face Spaces + Neon
-1. **Neon**: create a project in **AWS Asia Pacific (Singapore)** and copy the connection string (see step 2 below).
-2. **Hugging Face**: sign up at huggingface.co, then *New Space*: name `policypilot`, SDK **Docker** (blank template), hardware **CPU basic (free)**, public.
-3. In the Space, open *Settings → Variables and secrets* and add three **secrets**: `DATABASE_URL` (the Neon string), `GEMINI_API_KEY`, `JWT_SECRET` (a long random string).
-4. Push the code. A Space needs a settings header at the top of its README and Git LFS for binary files (the sample PDF/DOCX), so the Space gets a one-commit snapshot of `main` with both added:
+## Steps: SnapDeploy + Neon
+1. **Neon**: sign up at neon.tech, create a project (we use **AWS Asia Pacific (Singapore)**) and copy the connection string (`postgresql://...neon.tech/neondb?sslmode=require`). PolicyPilot runs `CREATE EXTENSION vector` itself on first start.
+2. **Build the image for ARM64** (SnapDeploy runs ARM64 machines). With Docker Desktop, from a clean copy of the repository:
    ```
-   git clone . ../pp-space && cd ../pp-space && rm -rf .git && git init -b main
-   git lfs track "*.pdf" "*.docx"
-   # put the header from the Hugging Face docs (sdk: docker, app_port: 8000) at the top of README.md
-   git add -A && git commit -m "Deploy" && git push --force https://huggingface.co/spaces/<user>/policypilot main
+   docker buildx build --platform linux/arm64 -t policypilot:arm64 --load .
+   docker save policypilot:arm64 | gzip > policypilot-arm64.tar.gz
    ```
-   Git asks for your Hugging Face username and an access token with *write* permission.
-5. The Space builds the Docker image (about 5 minutes). The app is at `https://<user>-policypilot.hf.space`. The Space page can show it in a frame because the app allows framing from huggingface.co only when it runs in a Space.
+   The image is about 110 MB. Building on a normal (x86) laptop emulates ARM64, so it is slower than usual.
+3. **SnapDeploy**: sign up at snapdeploy.dev, then *Deploy → Upload a Docker image* and upload the `.tar.gz`.
+   - Container name `policypilot`, **Application Port `8000`**, size **Small** (free).
+   - Environment variables: `DATABASE_URL` (the Neon string), `GEMINI_API_KEY` (from a **separate Google AI Studio project used only by the live site**, so development and evaluation never use up the visitors' daily quota; leave it out to run on the offline engine), `JWT_SECRET` (a long random string), `SEED_DEMO=true` (loads the three demo companies) and `PORT=8000`.
+4. Deploy. The app is at `https://policypilot.containers.snapdeploy.app`. On first start it loads the demo companies with the offline engine (no Gemini requests), then builds the Gemini search index in the background; until that is ready, questions use the offline index.
+5. To update the live site, build a new image and use *Upload new version* on the container's card (keeps the address and environment values). Note the limit of 5 deploys per 12 hours, failed builds included.
 
 ## Steps: Render + Neon (about 15 minutes, all in your browser)
 1. **Push the project to GitHub** (a public or private repo). GitHub Actions runs the tests automatically.
@@ -36,5 +37,5 @@
 ## After deploying
 - `DEMO_ENABLED=true` shows "Try the live demo" on the login page: each visitor gets a private copy of a demo company for 24 hours (expired copies are deleted automatically). For a real company, set `DEMO_ENABLED=false` and `SEED_DEMO=false`.
 - `GEMINI_DAILY_BUDGET` (default 18) is the number of requests per chat model per day the app allows itself. Set it a little under the limit AI Studio shows for your project. When it is used up, answers come from the offline engine (with a badge saying so) until midnight US Pacific time.
-- Health check: `https://<your-app>.onrender.com/api/health` shows the database type, AI mode and whether Gemini is available right now.
-- Every push to GitHub redeploys automatically.
+- Health check: `https://<your-app>/api/health` shows the database type, AI mode and whether Gemini is available right now.
+- On Render, every push to GitHub redeploys automatically. On SnapDeploy (image upload), upload a new image instead.

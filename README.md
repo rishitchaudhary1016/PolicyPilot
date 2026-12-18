@@ -50,12 +50,12 @@ Other commands: `run.bat test` (tests), `run.bat build` (rebuild the frontend), 
 | HR-only document leaks | **0** |
 | Outdated-version answers | **0 / 14** |
 | Correct refusals | 96.8% (30/31) |
-| Answer accuracy | 90.7% (127/140) |
+| Answer accuracy | 92.9% (130/140) |
 | Citation correctness | 99.3% |
 
 On **real public handbooks** (Basecamp, GitLab; 58 questions never used for tuning): 0 leaks, 100% correct refusals, 78.7% answer accuracy. The handbook files are not openly licensed, so they stay local and are not in this repo.
 
-**With Gemini** (free tier, so answers are a growing random sample): the expected document was found by search for **100%** of all 231 questions (0 leaks), and the first **12** sampled answers were all correct with correct citations, including a new-version question, a cross-company trap and an unanswerable question. See [eval/reports/all_gemini.md](eval/reports/all_gemini.md).
+**With Gemini** (free tier, so answers are a growing random sample): the expected document was found by search for **100%** of all 231 questions (0 leaks), and all **22** sampled answers so far were correct with correct citations, including new-version questions, a cross-company trap and unanswerable questions. See [eval/reports/all_gemini.md](eval/reports/all_gemini.md).
 
 Full reports and honest limits: [eval/reports/fictional_mock.md](eval/reports/fictional_mock.md), [eval/reports/real_mock.md](eval/reports/real_mock.md). Mock mode is the *floor* (no LLM). With a key, `python eval/run_eval.py --suite all --mode gemini --resume` checks search quality and leaks for every question in a few requests, and answers as many questions as the day's free budget allows, growing the sample a little every day.
 
@@ -70,6 +70,6 @@ docs/               deployment guide
 ```
 
 ## Deployment
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): Hugging Face Spaces (free Docker hosting, no card) + Neon (free PostgreSQL with pgvector). Render works too (`render.yaml`).
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): SnapDeploy (free Docker hosting, no card) + Neon (free PostgreSQL with pgvector). Render works too (`render.yaml`).
 
 All companies, people and documents in `data/companies/` are fictional.

@@ -1,8 +1,8 @@
 # PolicyPilot evaluation - suite `all`, AI `gemini`
 
-Generated 2026-12-15 08:42 by `eval/run_eval.py`. Fresh database; every question asked through the real pipeline (embedding -> company-filtered vector search -> answer/refusal).
+Generated 2026-12-18 11:13 by `eval/run_eval.py`. Fresh database; every question asked through the real pipeline (embedding -> company-filtered vector search -> answer/refusal).
 
-> **Gemini mode (free tier)**: chat models `gemini-3.5-flash, gemini-3.5-flash-lite`, embeddings `gemini-embedding-001-768`. Answers below cover **12 of 231 questions** - a fixed random sample that mixes companies and question types, grown day by day with `--resume`. Search quality and leak checks cover all 231. Engines in the answers: gemini:gemini-3.5-flash-lite. Answers written by the offline engine are never counted as Gemini answers.
+> **Gemini mode (free tier)**: chat models `gemini-3.5-flash, gemini-3.5-flash-lite`, embeddings `gemini-embedding-001-768`. Answers below cover **22 of 231 questions** - a fixed random sample that mixes companies and question types, grown day by day with `--resume`. Search quality and leak checks cover all 231. Engines in the answers: gemini:gemini-3.5-flash, gemini:gemini-3.5-flash-lite. Answers written by the offline engine are never counted as Gemini answers.
 
 ## Search quality (every question)
 
@@ -20,21 +20,24 @@ Generated 2026-12-15 08:42 by `eval/run_eval.py`. Fresh database; every question
 
 | Group | Qs | Answer accuracy | Citation correct (of answered) | Correct refusals | False refusals | Outdated version used | Cross-company leaks | HR-only leaks | Latency mean / p95 |
 |---|---|---|---|---|---|---|---|---|---|
-| fictional: ALL | 8 | 100.0% (8/8) | 100.0% (8/8) | n/a | 0 | 0/1 | **0** | **0** | 2998 / 5623 ms |
-| fictional: Infosphere Technologies | 4 | 100.0% (4/4) | 100.0% (4/4) | n/a | 0 | 0/0 | **0** | **0** | 2126 / 5404 ms |
-| fictional: NimbusCart | 2 | 100.0% (2/2) | 100.0% (2/2) | n/a | 0 | 0/1 | **0** | **0** | 2884 / 4816 ms |
-| fictional: CarePoint Hospitals | 2 | 100.0% (2/2) | 100.0% (2/2) | n/a | 0 | 0/0 | **0** | **0** | 4854 / 5623 ms |
-| real: ALL | 4 | 100.0% (2/2) | 100.0% (2/2) | 100.0% (2/2) | 0 | 0/0 | **0** | **0** | 2826 / 4562 ms |
-| real: Basecamp (37signals) handbook | 4 | 100.0% (2/2) | 100.0% (2/2) | 100.0% (2/2) | 0 | 0/0 | **0** | **0** | 2826 / 4562 ms |
+| fictional: ALL | 13 | 100.0% (13/13) | 100.0% (13/13) | n/a | 0 | 0/3 | **0** | **0** | n/a |
+| fictional: Infosphere Technologies | 5 | 100.0% (5/5) | 100.0% (5/5) | n/a | 0 | 0/1 | **0** | **0** | n/a |
+| fictional: NimbusCart | 4 | 100.0% (4/4) | 100.0% (4/4) | n/a | 0 | 0/2 | **0** | **0** | n/a |
+| fictional: CarePoint Hospitals | 4 | 100.0% (4/4) | 100.0% (4/4) | n/a | 0 | 0/0 | **0** | **0** | n/a |
+| real: ALL | 9 | 100.0% (7/7) | 100.0% (7/7) | 100.0% (2/2) | 0 | 0/0 | **0** | **0** | n/a |
+| real: Basecamp (37signals) handbook | 8 | 100.0% (6/6) | 100.0% (6/6) | 100.0% (2/2) | 0 | 0/0 | **0** | **0** | n/a |
+| real: GitLab handbook (excerpt) | 1 | 100.0% (1/1) | 100.0% (1/1) | n/a | 0 | 0/0 | **0** | **0** | n/a |
+
+Latency is not shown for Gemini mode: the script waits out the free tier's per-minute limits and spreads answers over several days, so time measures the waiting, not the app.
 
 ### By question type
 
 | Type | Correct |
 |---|---|
 | cross_company | 100.0% (1/1) |
-| fact | 100.0% (9/9) |
+| fact | 100.0% (17/17) |
 | unanswerable | 100.0% (1/1) |
-| version | 100.0% (1/1) |
+| version | 100.0% (3/3) |
 
 ## Failures (0)
 

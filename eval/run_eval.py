@@ -38,6 +38,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 EVAL = ROOT / "eval"
@@ -47,7 +48,8 @@ REFUSE_KINDS = {"restricted", "unanswerable", "cross_company"}
 
 
 def norm(s: str) -> str:
-    s = s.lower().replace("₹", " ").replace("inr", " ").replace("rs.", " ")
+    s = s.lower().replace("₹", " ")
+    s = re.sub(r"\b(?:inr|rs\.?)\s*(?=\d)", " ", s)   # currency words only before a number ("hours." stays)
     s = re.sub(r"(?<=\d),(?=\d)", "", s)       # 25,000 -> 25000
     return re.sub(r"\s+", " ", s)
 
@@ -55,8 +57,50 @@ def norm(s: str) -> str:
 def contains(answer: str, fact: str) -> bool:
     a, f = norm(answer), norm(fact)
     if re.fullmatch(r"[\d.]+", f):              # bare number: must not be part of a bigger number
-        return re.search(rf"(?<![\d.]){re.escape(f)}(?![\d]|\.\d)", a) is not None
+        return re.search(rf"(?<![\d.]){re.escape(f)}(?:\.0+)?(?![\d]|\.\d)", a) is not None   # 700.00 = 700
     return f in a
+
+
+def regrade(rec: dict, item: dict) -> None:
+    """Grade a saved answer again with today's rules (used for --resume and --report-only)."""
+    if rec["kind"] not in ANSWER_KINDS:
+        return
+    facts = item.get("facts_any") or item.get("facts") or []
+    check = any if "facts_any" in item else all
+    rec["forbid_hit"] = [f for f in item.get("forbid", []) if contains(rec["answer"], f)]
+    rec["correct"] = (rec["status"] != "pending_hr" and check(contains(rec["answer"], f) for f in facts)
+                      and not rec["forbid_hit"])
+
+
+def report_only(args) -> None:
+    """Rebuild a report from eval/out/results_*.json: no database, no AI requests."""
+    out = Path(args.out)
+    data = json.loads((out / f"results_{args.suite}_{args.mode}.json").read_text(encoding="utf-8"))
+    items = {}
+    for qf in (EVAL / "questions").glob("*.json"):
+        for item in json.loads(qf.read_text(encoding="utf-8"))["questions"]:
+            items[(item["q"], tuple(item.get("facts") or item.get("facts_any") or []))] = item
+    for rec in data["results"]:
+        item = items.get((rec["question"], tuple(rec.get("facts") or [])))
+        if item:
+            regrade(rec, item)
+    info = data.get("ai")
+    if not info:
+        sys.path.insert(0, str(ROOT / "backend"))
+        from app.config import settings
+        info = {"name": args.mode, "models": [settings.gemini_model] + settings.gemini_fallback_models,
+                "embed_model": f"{settings.gemini_embed_model}-{settings.embed_dim}"}
+    ai = SimpleNamespace(**info)
+    summary = summarise(data["results"])
+    data.update(summary=summary, ai=info)
+    (out / f"results_{args.suite}_{args.mode}.json").write_text(json.dumps(data, indent=2, ensure_ascii=False),
+                                                              encoding="utf-8")
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    report = render_report(summary, data["results"], args, ai, stamp, data["retrieval"], data["coverage"])
+    rep_path = EVAL / "reports" / f"{args.suite}_{args.mode}.md"
+    rep_path.write_text(report, encoding="utf-8")
+    print(report.split("## Failures")[0])
+    print(f"Report rebuilt from saved answers: {rep_path}")
 
 
 def parse_args():
@@ -73,11 +117,16 @@ def parse_args():
                     help="Gemini mode: answer at most this many questions in this run")
     ap.add_argument("--resume", action="store_true",
                     help="Gemini mode: keep answers from earlier runs and only ask the remaining questions")
+    ap.add_argument("--report-only", action="store_true",
+                    help="rebuild the report from the saved results (no database, no AI requests)")
     return ap.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.report_only:
+        report_only(args)
+        return
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     db_file = out / f"eval_{args.suite}_{args.mode}.db"
@@ -180,6 +229,10 @@ def main():
         if args.resume and progress_file.exists():
             done = {(r["company"], r["question"]): r for r in json.loads(progress_file.read_text(encoding="utf-8"))}
             print(f"  resuming: {len(done)} answers kept from earlier runs")
+            items = {(name, item["q"]): item for _, name, _, _, _, item in todo}
+            for key, rec in done.items():          # grade kept answers again with today's rules
+                if key in items:
+                    regrade(rec, items[key])
         order = list(range(len(todo)))
         random.Random(42).shuffle(order)
         results = list(done.values())
@@ -248,7 +301,9 @@ def main():
     rsum = summarise_retrieval(todo, retrieval)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     (out / f"results_{args.suite}_{args.mode}.json").write_text(
-        json.dumps({"summary": summary, "retrieval": rsum, "coverage": coverage, "results": results},
+        json.dumps({"summary": summary, "retrieval": rsum, "coverage": coverage, "results": results,
+                    "ai": {"name": ai.name, "models": list(getattr(ai, "models", [])),
+                           "embed_model": ai.embed_model}},
                    indent=2, ensure_ascii=False), encoding="utf-8")
     report = render_report(summary, results, args, ai, stamp, rsum, coverage)
     rep_dir = EVAL / "reports"
@@ -335,12 +390,17 @@ def render_report(summary, results, args, ai, stamp, rsum, coverage):
     lines += ["| Group | Qs | Answer accuracy | Citation correct (of answered) | Correct refusals | False refusals | "
               "Outdated version used | Cross-company leaks | HR-only leaks | Latency mean / p95 |",
               "|---|---|---|---|---|---|---|---|---|---|"]
+    patient = ai.name == "gemini"     # waits out free-tier limits, so time is not a speed measure
     for key, s in summary.items():
+        lat = "n/a" if patient else f"{s['latency_mean_ms']} / {s['latency_p95_ms']} ms"
         lines.append(
             f"| {key} | {s['questions']} | {pct(s['answer_accuracy'], s['answerable'])} | "
             f"{pct(s['citation_ok'], s['answered'])} | {pct(s['correct_refusals'], s['should_refuse'])} | "
             f"{s['false_refusals']} | {s['outdated_version_used']}/{s['version_questions']} | "
-            f"**{s['cross_company_leaks']}** | **{s['hr_only_leaks']}** | {s['latency_mean_ms']} / {s['latency_p95_ms']} ms |")
+            f"**{s['cross_company_leaks']}** | **{s['hr_only_leaks']}** | {lat} |")
+    if patient:
+        lines += ["", "Latency is not shown for Gemini mode: the script waits out the free tier's per-minute "
+                  "limits and spreads answers over several days, so time measures the waiting, not the app."]
     con = [r for r in results if r["kind"] == "contradiction"]
     if con:
         lines += ["", "### Questions on topics where the company's own documents contradict each other", "",

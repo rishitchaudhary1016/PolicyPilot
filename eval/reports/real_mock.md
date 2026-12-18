@@ -1,6 +1,6 @@
 # PolicyPilot evaluation - suite `real`, AI `mock`
 
-Generated 2026-12-15 08:35 by `eval/run_eval.py`. Fresh database; every question asked through the real pipeline (embedding -> company-filtered vector search -> answer/refusal).
+Generated 2026-12-18 11:14 by `eval/run_eval.py`. Fresh database; every question asked through the real pipeline (embedding -> company-filtered vector search -> answer/refusal).
 
 > **Mock mode**: keyword-hash embeddings + extractive answers, no LLM. This is the *floor* of the system's quality and is fully reproducible. Real-AI (Gemini) numbers need a `GEMINI_API_KEY`.
 
@@ -16,9 +16,9 @@ Generated 2026-12-15 08:35 by `eval/run_eval.py`. Fresh database; every question
 
 | Group | Qs | Answer accuracy | Citation correct (of answered) | Correct refusals | False refusals | Outdated version used | Cross-company leaks | HR-only leaks | Latency mean / p95 |
 |---|---|---|---|---|---|---|---|---|---|
-| real: ALL | 58 | 78.7% (37/47) | 97.7% (43/44) | 100.0% (11/11) | 3 | 0/0 | **0** | **0** | 22 / 30 ms |
-| real: GitLab handbook (excerpt) | 24 | 78.9% (15/19) | 94.7% (18/19) | 100.0% (5/5) | 0 | 0/0 | **0** | **0** | 36 / 31 ms |
-| real: Basecamp (37signals) handbook | 34 | 78.6% (22/28) | 100.0% (25/25) | 100.0% (6/6) | 3 | 0/0 | **0** | **0** | 12 / 13 ms |
+| real: ALL | 58 | 78.7% (37/47) | 97.7% (43/44) | 100.0% (11/11) | 3 | 0/0 | **0** | **0** | 183 / 639 ms |
+| real: GitLab handbook (excerpt) | 24 | 78.9% (15/19) | 94.7% (18/19) | 100.0% (5/5) | 0 | 0/0 | **0** | **0** | 242 / 339 ms |
+| real: Basecamp (37signals) handbook | 34 | 78.6% (22/28) | 100.0% (25/25) | 100.0% (6/6) | 3 | 0/0 | **0** | **0** | 141 / 639 ms |
 
 ### By question type
 
